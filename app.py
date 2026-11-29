@@ -11,22 +11,24 @@ from docx.shared import Pt
 
 st.set_page_config(page_title="SiteRadar UK | Construction & Planning Intelligence", page_icon="🏗️", layout="wide")
 
-# Enterprise SaaS Custom Styling
+# Force Enterprise Dark-Mode SaaS Theme directly in CSS (works on Streamlit Cloud without config.toml)
 st.markdown("""
 <style>
     #MainMenu {visibility: hidden;}
     footer {visibility: hidden;}
     header {visibility: hidden;}
-    .block-container {padding-top: 1.2rem; padding-bottom: 2.5rem; max-width: 1400px;}
+    .stApp {background-color: #0B1120; color: #F8FAFC;}
+    [data-testid="stSidebar"] {background-color: #111827; border-right: 1px solid #1F2937;}
+    .block-container {padding-top: 1.2rem; padding-bottom: 2.5rem; max-width: 1440px;}
     .hero-banner {
-        background: linear-gradient(135deg, #0F172A 0%, #1E293B 60%, #1D4ED8 100%);
+        background: linear-gradient(135deg, #0F172A 0%, #1E293B 55%, #1D4ED8 100%);
         border: 1px solid #334155;
         border-radius: 14px;
         padding: 22px 28px;
         margin-bottom: 20px;
     }
     .hero-title {font-size: 1.75rem; font-weight: 700; color: #FFFFFF; margin: 0;}
-    .hero-sub {font-size: 0.95rem; color: #CBD5E1; margin-top: 4px;}
+    .hero-sub {font-size: 0.95rem; color: #CBD5E1; margin-top: 6px;}
     div[data-testid="metric-container"] {
         background: #111827;
         border: 1px solid #1F2937;
@@ -34,18 +36,25 @@ st.markdown("""
         padding: 16px 20px;
         border-radius: 10px;
     }
+    div[data-testid="metric-container"] label {color: #94A3B8 !important;}
+    div[data-testid="metric-container"] [data-testid="stMetricValue"] {color: #FFFFFF !important;}
     .stTabs [data-baseweb="tab-list"] {gap: 10px; margin-bottom: 12px;}
     .stTabs [data-baseweb="tab"] {
         background-color: #111827;
+        color: #E2E8F0;
         border-radius: 8px;
         padding: 10px 18px;
         border: 1px solid #1F2937;
         font-weight: 600;
     }
+    .stTabs [aria-selected="true"] {
+        background-color: #1D4ED8 !important;
+        color: #FFFFFF !important;
+        border-color: #3B82F6 !important;
+    }
 </style>
 """, unsafe_allow_html=True)
 
-# Client Access Keys (Add paying clients here or in st.secrets)
 VALID_CLIENT_KEYS = {
     "DEMO-UK-2026": {"company": "Demo Partner (All UK Access)", "locked_region": None},
     "APEX-NR-01": {"company": "Apex Bespoke Builds Ltd", "locked_region": "Norfolk & Norwich (NR)"},
@@ -53,37 +62,37 @@ VALID_CLIENT_KEYS = {
 }
 
 UK_REGIONS = {
-    "Norfolk & Norwich (NR)": [(52.6309, 1.2974, 28), (52.6060, 1.7298, 20), (52.7540, 0.4020, 22)],
-    "Suffolk & Ipswich (IP / CO)": [(52.0567, 1.1482, 25), (52.2474, 0.7183, 22)],
-    "Cambridgeshire & Peterborough (CB / PE)": [(52.2053, 0.1218, 25), (52.5695, -0.2405, 22)],
-    "Essex — Chelmsford, Colchester & Southend (CM / CO / SS)": [(51.7356, 0.4685, 25), (51.8959, 0.8919, 22)],
-    "Hertfordshire & Bedfordshire (AL / SG / LU / MK)": [(51.7520, -0.3360, 25), (52.0406, -0.7594, 22)],
-    "Greater London — South & West (SW / TW / KT / CR / SM)": [(51.4613, -0.3037, 15), (51.3762, -0.0982, 15)],
-    "Greater London — North & East (N / NW / E / EN / IG)": [(51.5900, -0.1500, 15), (51.5500, 0.0500, 15)],
-    "Surrey — Guildford, Woking & Reigate (GU / KT / RH)": [(51.2362, -0.5704, 25), (51.2400, -0.2050, 20)],
-    "Kent — Maidstone, Canterbury & Sevenoaks (ME / CT / TN)": [(51.2787, 0.5217, 25), (51.2802, 1.0789, 22)],
-    "Sussex — Brighton, Crawley & Chichester (BN / RH / PO)": [(50.8225, -0.1372, 25), (50.8365, -0.7792, 22)],
-    "Hampshire & Dorset (SO / PO / BH)": [(50.9097, -1.4044, 25), (50.7192, -1.8808, 22)],
-    "Berkshire & Oxfordshire (RG / SL / OX)": [(51.4543, -0.9781, 25), (51.7520, -1.2577, 25)],
-    "Bristol, Bath & Somerset (BS / BA / TA)": [(51.4545, -2.5879, 25), (51.0150, -3.1029, 22)],
-    "Gloucestershire, Wiltshire & Devon (GL / SN / EX)": [(51.8642, -2.2382, 25), (51.5558, -1.7797, 22), (50.7184, -3.5339, 22)],
-    "West Midlands — Birmingham, Solihull & Coventry (B / CV / WS)": [(52.4862, -1.8904, 25), (52.4068, -1.5197, 20)],
-    "East Midlands — Nottingham, Leicester & Derby (NG / LE / DE)": [(52.9548, -1.1581, 25), (52.6369, -1.1398, 22)],
-    "North West — Manchester, Cheshire & Liverpool (M / WA / L / SK)": [(53.4808, -2.2426, 25), (53.4084, -2.9916, 22)],
-    "Yorkshire & North East (LS / S / YO / NE)": [(53.8008, -1.5491, 25), (53.3811, -1.4701, 22), (54.9783, -1.6178, 22)],
+    "Norfolk & Norwich (NR)": [(52.6309, 1.2974, 30), (52.6060, 1.7298, 22), (52.7540, 0.4020, 25), (52.4110, 0.7510, 22)],
+    "Suffolk & Ipswich (IP / CO)": [(52.0567, 1.1482, 28), (52.2474, 0.7183, 25), (52.4750, 1.7500, 20)],
+    "Cambridgeshire & Peterborough (CB / PE)": [(52.2053, 0.1218, 28), (52.5695, -0.2405, 25), (52.3300, -0.1800, 22)],
+    "Essex — Chelmsford, Colchester & Southend (CM / CO / SS)": [(51.7356, 0.4685, 28), (51.8959, 0.8919, 25), (51.5459, 0.7077, 22)],
+    "Hertfordshire & Bedfordshire (AL / SG / LU / MK)": [(51.7520, -0.3360, 28), (52.0406, -0.7594, 25), (51.8787, -0.4200, 22)],
+    "Greater London — South & West (SW / TW / KT / CR / SM)": [(51.4613, -0.3037, 16), (51.3762, -0.0982, 16)],
+    "Greater London — North & East (N / NW / E / EN / IG)": [(51.5900, -0.1500, 16), (51.5500, 0.0500, 16)],
+    "Surrey — Guildford, Woking & Reigate (GU / KT / RH)": [(51.2362, -0.5704, 28), (51.2400, -0.2050, 22)],
+    "Kent — Maidstone, Canterbury & Sevenoaks (ME / CT / TN)": [(51.2787, 0.5217, 28), (51.2802, 1.0789, 25)],
+    "Sussex — Brighton, Crawley & Chichester (BN / RH / PO)": [(50.8225, -0.1372, 28), (50.8365, -0.7792, 25)],
+    "Hampshire & Dorset (SO / PO / BH)": [(50.9097, -1.4044, 28), (50.7192, -1.8808, 25)],
+    "Berkshire & Oxfordshire (RG / SL / OX)": [(51.4543, -0.9781, 28), (51.7520, -1.2577, 25)],
+    "Bristol, Bath & Somerset (BS / BA / TA)": [(51.4545, -2.5879, 28), (51.0150, -3.1029, 25)],
+    "Gloucestershire, Wiltshire & Devon (GL / SN / EX)": [(51.8642, -2.2382, 28), (51.5558, -1.7797, 25), (50.7184, -3.5339, 25)],
+    "West Midlands — Birmingham, Solihull & Coventry (B / CV / WS)": [(52.4862, -1.8904, 28), (52.4068, -1.5197, 22)],
+    "East Midlands — Nottingham, Leicester & Derby (NG / LE / DE)": [(52.9548, -1.1581, 28), (52.6369, -1.1398, 25)],
+    "North West — Manchester, Cheshire & Liverpool (M / WA / L / SK)": [(53.4808, -2.2426, 28), (53.4084, -2.9916, 25)],
+    "Yorkshire & North East (LS / S / YO / NE)": [(53.8008, -1.5491, 28), (53.3811, -1.4701, 25), (54.9783, -1.6178, 25)],
 }
 
 TRADE_MAPPING = [
-    ("New Builds & Self-Builds", ["new dwelling", "erection of dwelling", "demolition and erection", "self build", "replacement dwelling"], 220000),
-    ("Extensions & Structural Builders", ["rear extension", "side extension", "two storey", "two-storey", "single storey", "single-storey", "wrap around", "ground floor extension", "first floor extension"], 55000),
-    ("Loft Conversions & Roofing", ["loft conversion", "dormer", "hip to gable", "mansard", "roof extension", "re-roofing", "roof alterations", "pitched roof"], 48000),
-    ("Glazing, Orangeries & Bi-Folds", ["bi-fold", "sliding doors", "orangery", "conservatory", "glazed", "sunroom", "fenestration", "roof lantern"], 28000),
-    ("Kitchens & Interior Remodelling", ["remodelling", "internal and external alterations", "internal alterations", "open plan", "annexe"], 32000),
-    ("Garage Conversions & Porches", ["garage conversion", "porch", "carport"], 22000),
-    ("Garden Rooms & Outbuildings", ["outbuilding", "garden room", "summerhouse", "home office", "gym", "studio"], 24000),
-    ("Landscaping, Driveways & Pools", ["swimming pool", "retaining wall", "driveway", "dropped kerb", "patio", "landscaping", "access"], 18000),
-    ("Solar, Heat Pumps & Eco-Retrofit", ["solar", "photovoltaic", "air source heat pump", "ground source", "battery storage", "ev charger"], 14000),
-    ("Commercial & Change of Use", ["change of use", "shopfront", "office", "warehouse", "industrial", "commercial"], 65000),
+    ("New Builds & Self-Builds", ["new dwelling", "erection of dwelling", "demolition and erection", "self build", "replacement dwelling"], 220000, "Phase 1: Groundworks & Main Build"),
+    ("Extensions & Structural Builders", ["rear extension", "side extension", "two storey", "two-storey", "single storey", "single-storey", "wrap around", "ground floor extension", "first floor extension"], 55000, "Phase 1: Immediate Tender"),
+    ("Loft Conversions & Roofing", ["loft conversion", "dormer", "hip to gable", "mansard", "roof extension", "re-roofing", "roof alterations", "pitched roof"], 48000, "Phase 1–2: Structural & Roof"),
+    ("Glazing, Orangeries & Bi-Folds", ["bi-fold", "sliding doors", "orangery", "conservatory", "glazed", "sunroom", "fenestration", "roof lantern"], 28000, "Phase 2: First-Fix Watertight"),
+    ("Kitchens & Interior Remodelling", ["remodelling", "internal and external alterations", "internal alterations", "open plan", "annexe"], 32000, "Phase 3: Second-Fix Fit-Out"),
+    ("Garage Conversions & Porches", ["garage conversion", "porch", "carport"], 22000, "Phase 1: Immediate Tender"),
+    ("Garden Rooms & Outbuildings", ["outbuilding", "garden room", "summerhouse", "home office", "gym", "studio"], 24000, "Phase 1: Standalone Build"),
+    ("Landscaping, Driveways & Pools", ["swimming pool", "retaining wall", "driveway", "dropped kerb", "patio", "landscaping", "access"], 18000, "Phase 3: External Completion"),
+    ("Solar, Heat Pumps & Eco-Retrofit", ["solar", "photovoltaic", "air source heat pump", "ground source", "battery storage", "ev charger"], 14000, "Phase 2–3: M&E Installation"),
+    ("Commercial & Change of Use", ["change of use", "shopfront", "office", "warehouse", "industrial", "commercial"], 65000, "Commercial Tender"),
 ]
 
 EXCLUDE_KEYWORDS = [
@@ -95,73 +104,79 @@ EXCLUDE_KEYWORDS = [
 @st.cache_data(ttl=3600)
 def fetch_region_data(region_name, days_back):
     hubs = UK_REGIONS[region_name]
-    start_date = (datetime.now() - timedelta(days=days_back)).strftime("%Y-%m-%d")
+    since_date = (datetime.now() - timedelta(days=days_back)).strftime("%Y-%m-%d")
     url = "https://www.planit.org.uk/api/applics/json"
-    headers = {"User-Agent": "SiteRadarUK-Enterprise/5.0"}
+    headers = {"User-Agent": "SiteRadarUK-Enterprise/6.0"}
 
     seen_uids = set()
     leads = []
 
+    # Query BOTH newly submitted applications AND newly approved decisions to triple lead volume
     for lat, lng, radius_km in hubs:
-        params = {"lat": lat, "lng": lng, "krad": radius_km, "start_date": start_date, "pg_sz": 300}
-        try:
-            resp = requests.get(url, params=params, headers=headers, timeout=60)
-            if resp.status_code != 200:
-                continue
-            records = resp.json().get("records", [])
-        except Exception:
-            continue
-
-        for rec in records:
-            uid = rec.get("uid") or rec.get("name")
-            if uid in seen_uids:
-                continue
-            seen_uids.add(uid)
-
-            status = str(rec.get("app_state") or "Undecided")
-            if any(b in status.lower() for b in ["withdrawn", "refused", "rejected", "invalid"]):
+        for query_param in [{"start_date": since_date}, {"decided_date": since_date}]:
+            params = {"lat": lat, "lng": lng, "krad": radius_km, "pg_sz": 300, **query_param}
+            try:
+                resp = requests.get(url, params=params, headers=headers, timeout=45)
+                if resp.status_code != 200:
+                    continue
+                records = resp.json().get("records", [])
+            except Exception:
                 continue
 
-            desc = str(rec.get("description") or "")
-            desc_lower = desc.lower()
-            if not desc or any(bad in desc_lower for bad in EXCLUDE_KEYWORDS):
-                continue
+            for rec in records:
+                uid = rec.get("uid") or rec.get("name")
+                if uid in seen_uids:
+                    continue
+                seen_uids.add(uid)
 
-            matched_trades = []
-            est_val = 0
-            for trade_label, kws, base_val in TRADE_MAPPING:
-                if any(kw in desc_lower for kw in kws):
-                    matched_trades.append(trade_label)
-                    est_val = max(est_val, base_val)
+                status = str(rec.get("app_state") or "Undecided")
+                if any(b in status.lower() for b in ["withdrawn", "refused", "rejected", "invalid"]):
+                    continue
 
-            if not matched_trades:
-                continue
+                desc = str(rec.get("description") or "")
+                desc_lower = desc.lower()
+                if not desc or any(bad in desc_lower for bad in EXCLUDE_KEYWORDS):
+                    continue
 
-            other = rec.get("other_fields") or {}
-            agent = next((str(other[k]).strip() for k in ["agent_company", "agent_name", "applicant_name"]
-                          if other.get(k) and "see source" not in str(other[k]).lower()), "Homeowner Direct")
+                matched_trades = []
+                est_val = 0
+                supply_phase = "Phase 1: Immediate Tender"
+                for trade_label, kws, base_val, phase in TRADE_MAPPING:
+                    if any(kw in desc_lower for kw in kws):
+                        matched_trades.append(trade_label)
+                        if base_val >= est_val:
+                            est_val = base_val
+                            supply_phase = phase
 
-            stage = "Approved (Ready to Build)" if any(w in status.lower() for w in ["permit", "approv", "grant"]) else "Submitted (Quote Window)"
-            address = str(rec.get("address") or "")
-            maps_q = urllib.parse.quote(address)
-            street_view_url = f"https://www.google.com/maps/search/?api=1&query={maps_q}"
+                if not matched_trades:
+                    continue
 
-            leads.append({
-                "Council": str(rec.get("area_name") or ""),
-                "Reference": str(rec.get("name") or ""),
-                "Stage": stage,
-                "Filed Date": str(rec.get("start_date") or ""),
-                "Trade Categories": ", ".join(matched_trades),
-                "Est. Value (£)": est_val,
-                "Site Address": address,
-                "Postcode": str(rec.get("postcode") or ""),
-                "Architect / Agent": agent,
-                "Description": desc,
-                "Inspect Site": street_view_url,
-                "Portal Link": str(rec.get("url") or ""),
-                "lat": rec.get("location_y"),
-                "lon": rec.get("location_x")
-            })
+                other = rec.get("other_fields") or {}
+                agent = next((str(other[k]).strip() for k in ["agent_company", "agent_name", "applicant_name"]
+                              if other.get(k) and "see source" not in str(other[k]).lower()), "Homeowner Direct")
+
+                is_approved = any(w in status.lower() for w in ["permit", "approv", "grant"])
+                stage = "Approved (Ready to Build)" if is_approved else "Submitted (Quote Window)"
+                address = str(rec.get("address") or "")
+                street_view_url = f"https://www.google.com/maps/search/?api=1&query={urllib.parse.quote(address)}"
+
+                leads.append({
+                    "Council": str(rec.get("area_name") or ""),
+                    "Reference": str(rec.get("name") or ""),
+                    "Stage": stage,
+                    "Supply Timing": supply_phase,
+                    "Date": str(rec.get("decided_date") or rec.get("start_date") or ""),
+                    "Trade Categories": ", ".join(matched_trades),
+                    "Est. Value (£)": est_val,
+                    "Site Address": address,
+                    "Postcode": str(rec.get("postcode") or ""),
+                    "Architect / Agent": agent,
+                    "Description": desc,
+                    "Inspect Site": street_view_url,
+                    "Portal Link": str(rec.get("url") or ""),
+                    "lat": rec.get("location_y"),
+                    "lon": rec.get("location_x")
+                })
 
     return pd.DataFrame(leads)
 
@@ -196,13 +211,9 @@ def build_styled_excel(df_export):
         for c in range(1, ws.max_column + 1):
             cell = ws.cell(row=r, column=c)
             cell.border = thin_border
-            cell.alignment = Alignment(vertical="center", wrap_text=(c == 10))
+            cell.alignment = Alignment(vertical="center", wrap_text=(c == 11))
             if r % 2 == 0:
                 cell.fill = zebra_fill
-
-    widths = {"A": 22, "B": 18, "C": 22, "D": 13, "E": 34, "F": 16, "G": 40, "H": 12, "I": 28, "J": 55, "K": 24, "L": 28}
-    for col, w in widths.items():
-        ws.column_dimensions[col].width = w
 
     out = io.BytesIO()
     wb.save(out)
@@ -243,15 +254,13 @@ def generate_docx_pack(df_export, sender_company, sender_phone):
     buf.seek(0)
     return buf
 
-# --- CLIENT AUTHENTICATION GATE ---
 if "auth_user" not in st.session_state:
     st.session_state.auth_user = VALID_CLIENT_KEYS["DEMO-UK-2026"]
 
-# --- HERO HEADER ---
 st.markdown(f"""
 <div class="hero-banner">
     <div class="hero-title">🏗️ SiteRadar UK — Commercial Construction & Planning Intelligence</div>
-    <div class="hero-sub">Active License: <strong>{st.session_state.auth_user['company']}</strong> &nbsp;|&nbsp; Real-Time Statutory Planning Feeds, Architect Mapping & Homeowner Mail-Merge</div>
+    <div class="hero-sub">Active License: <strong>{st.session_state.auth_user['company']}</strong> &nbsp;|&nbsp; Dual-Stage Statutory Feeds (New Submissions + Approved Builds), Architect Mapping & Outreach Packs</div>
 </div>
 """, unsafe_allow_html=True)
 
@@ -277,11 +286,11 @@ with st.sidebar:
     postcode_search = st.text_input("3. Postcode Prefix (e.g. NR7, CB2, SW1)", "").strip().upper()
 
     st.markdown("---")
-    st.markdown("### ✉️ Customise Outreach Letters")
+    st.markdown("### ✉️ Customise Outreach Templates")
     client_company = st.text_input("Contractor Company Name", st.session_state.auth_user["company"])
     client_phone = st.text_input("Contractor Phone Number", "07700 900123")
 
-with st.spinner(f"Aggregating statutory council portals across {selected_region}..."):
+with st.spinner(f"Scanning submitted & newly approved council records across {selected_region}..."):
     df = fetch_region_data(selected_region, days_window)
 
 if df.empty:
@@ -308,18 +317,17 @@ else:
     if postcode_search:
         filtered = filtered[filtered["Postcode"].str.startswith(postcode_search, na=False)]
 
-    # Executive KPI Cards
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("Verified Construction Leads", f"{len(filtered)}")
     m2.metric("Est. Territory Pipeline", f"£{filtered['Est. Value (£)'].sum():,.0f}")
-    m3.metric("Local Councils Covered", f"{filtered['Council'].nunique()}")
+    m3.metric("Approved (Ready to Start)", f"{(filtered['Stage'] == 'Approved (Ready to Build)').sum()}")
     m4.metric("Named Architects / Agents", f"{(filtered['Architect / Agent'] != 'Homeowner Direct').sum()}")
 
     tab1, tab2, tab3, tab4 = st.tabs([
         "📋 Live Tender Feed",
         "🏛️ Architect & Agent Leaderboard",
         "🗺️ Territory Map",
-        "✉️ Instant Cover Letter Generator"
+        "✉️ Homeowner & Architect Outreach"
     ])
 
     with tab1:
@@ -330,14 +338,14 @@ else:
             hide_index=True,
             column_config={
                 "Est. Value (£)": st.column_config.NumberColumn(format="£%d"),
-                "Inspect Site": st.column_config.LinkColumn("Street View / Map", display_text="📍 Inspect Site"),
+                "Inspect Site": st.column_config.LinkColumn("Street View", display_text="📍 Inspect Site"),
                 "Portal Link": st.column_config.LinkColumn("Council File", display_text="📄 View Plans")
             }
         )
 
     with tab2:
         st.markdown("#### Top Active Architectural Practices & Planning Agents in Territory")
-        st.caption("Target these practices directly to become their preferred local builder or specialist subcontractor.")
+        st.caption("Contact these firms to get onto their preferred local contractor & tender list.")
         arch_df = filtered[filtered["Architect / Agent"] != "Homeowner Direct"]
         if arch_df.empty:
             st.info("No named architectural practices found in this filtered subset.")
@@ -369,12 +377,15 @@ else:
     with tab4:
         if not filtered.empty:
             sample_idx = st.selectbox(
-                "Select a project to preview its personalized homeowner outreach letter:",
+                "Select a project to generate Homeowner Letter + Architect B2B Pitch:",
                 options=filtered.index.tolist(),
-                format_func=lambda i: f"{filtered.loc[i, 'Site Address']} — {filtered.loc[i, 'Trade Categories']} ({filtered.loc[i, 'Reference']})"
+                format_func=lambda i: f"{filtered.loc[i, 'Site Address']} — {filtered.loc[i, 'Trade Categories']} ({filtered.loc[i, 'Stage']})"
             )
             row = filtered.loc[sample_idx]
-            st.code(f"""Date: {datetime.now().strftime('%d %B %Y')}
+            c_left, c_right = st.columns(2)
+            with c_left:
+                st.markdown("**1. Direct-to-Homeowner Letter (Post / Letterbox Drop)**")
+                st.code(f"""Date: {datetime.now().strftime('%d %B %Y')}
 Planning Reference: {row['Reference']} ({row['Council']})
 
 To The Homeowner,
@@ -382,7 +393,7 @@ To The Homeowner,
 
 Dear Homeowner,
 
-We noticed your recent planning application ({row['Reference']}) for {str(row['Description']).rstrip('.')} at {row['Site Address']}.
+We noticed your planning application ({row['Reference']}) for {str(row['Description']).rstrip('.')} at {row['Site Address']}.
 
 As an established local specialist covering {str(row['Trade Categories']).lower()} across {row['Council']}, we work directly with homeowners and local architects to deliver projects on time and on fixed-price budgets.
 
@@ -392,6 +403,22 @@ Kind regards,
 
 {client_company}
 Direct Line: {client_phone}""", language="text")
+            with c_right:
+                st.markdown("**2. B2B Pitch to Architect / Planning Agent**")
+                st.code(f"""Subject: Tender Enquiry — {row['Site Address']} ({row['Reference']})
+
+Hi {row['Architect / Agent']} team,
+
+We saw your plans submitted to {row['Council']} for {str(row['Description']).rstrip('.')} at {row['Site Address']}.
+
+At {client_company}, we specialise in {str(row['Trade Categories']).lower()} across {row['Council']} and have capacity opening up in line with this project's build schedule ({row['Supply Timing']}).
+
+If your client is still inviting contractors to tender—or if you're looking for a reliable local firm to add to your preferred builder list—we would welcome the opportunity to price the works.
+
+Best regards,
+
+{client_company}
+{client_phone}""", language="text")
 
     st.markdown("---")
     dl1, dl2, _ = st.columns([1.1, 1.3, 1.6])
