@@ -1,54 +1,69 @@
 import io
+import time
 import urllib.parse
 import requests
 import pandas as pd
 import streamlit as st
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from openpyxl import load_workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from docx import Document
 from docx.shared import Pt
 
-st.set_page_config(page_title="SiteRadar UK | National Construction & Planning Intelligence", page_icon="🏗️", layout="wide")
+st.set_page_config(
+    page_title="SiteRadar UK | Construction & Planning Intelligence",
+    page_icon="🏗️",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
 
 st.markdown("""
 <style>
     #MainMenu {visibility: hidden;}
     footer {visibility: hidden;}
     header {visibility: hidden;}
-    .stApp {background-color: #0B1120; color: #F8FAFC;}
-    [data-testid="stSidebar"] {background-color: #111827; border-right: 1px solid #1F2937;}
-    .block-container {padding-top: 1.2rem; padding-bottom: 2.5rem; max-width: 1440px;}
-    .hero-banner {
-        background: linear-gradient(135deg, #0F172A 0%, #1E293B 55%, #1D4ED8 100%);
+    .block-container {padding-top: 1.5rem; padding-bottom: 2.5rem; max-width: 1440px;}
+    .hero-card {
+        background: linear-gradient(120deg, #0F172A 0%, #1E293B 55%, #1E40AF 100%);
         border: 1px solid #334155;
         border-radius: 14px;
-        padding: 22px 28px;
-        margin-bottom: 20px;
+        padding: 24px 30px;
+        margin-bottom: 22px;
+        box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.4);
     }
-    .hero-title {font-size: 1.75rem; font-weight: 700; color: #FFFFFF; margin: 0;}
-    .hero-sub {font-size: 0.95rem; color: #CBD5E1; margin-top: 6px;}
+    .hero-badge {
+        display: inline-block;
+        background: rgba(59, 130, 246, 0.2);
+        border: 1px solid #60A5FA;
+        color: #93C5FD;
+        font-size: 0.75rem;
+        font-weight: 600;
+        padding: 3px 10px;
+        border-radius: 999px;
+        margin-bottom: 8px;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+    }
+    .hero-title {font-size: 1.8rem; font-weight: 700; color: #FFFFFF; margin: 0; line-height: 1.25;}
+    .hero-sub {font-size: 0.95rem; color: #CBD5E1; margin-top: 8px;}
     div[data-testid="metric-container"] {
         background: #111827;
         border: 1px solid #1F2937;
-        border-left: 4px solid #3B82F6;
-        padding: 16px 20px;
-        border-radius: 10px;
+        border-top: 3px solid #3B82F6;
+        padding: 18px 20px;
+        border-radius: 12px;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
     }
-    div[data-testid="metric-container"] label {color: #94A3B8 !important;}
-    div[data-testid="metric-container"] [data-testid="stMetricValue"] {color: #FFFFFF !important;}
-    .stTabs [data-baseweb="tab-list"] {gap: 10px; margin-bottom: 12px;}
+    .stTabs [data-baseweb="tab-list"] {gap: 8px; margin-bottom: 14px;}
     .stTabs [data-baseweb="tab"] {
         background-color: #111827;
-        color: #E2E8F0;
         border-radius: 8px;
         padding: 10px 18px;
         border: 1px solid #1F2937;
         font-weight: 600;
     }
     .stTabs [aria-selected="true"] {
-        background-color: #1D4ED8 !important;
+        background-color: #2563EB !important;
         color: #FFFFFF !important;
         border-color: #3B82F6 !important;
     }
@@ -61,7 +76,6 @@ VALID_CLIENT_KEYS = {
     "CAMB-LOFT-02": {"company": "Cambridge Loft & Extension Co", "locked_region": "Cambridgeshire & Peterborough (CB / PE)"},
 }
 
-# 24 UK Counties & Regions (Multi-hub coordinates for deep council extraction)
 REGIONAL_HUBS = {
     "Norfolk & Norwich (NR)": [(52.6309, 1.2974, 30), (52.6060, 1.7298, 22), (52.7540, 0.4020, 25)],
     "Suffolk & Ipswich (IP / CO)": [(52.0567, 1.1482, 28), (52.2474, 0.7183, 25)],
@@ -89,8 +103,6 @@ REGIONAL_HUBS = {
     "Scotland & Wales — Edinburgh, Glasgow & Cardiff (EH / G / CF)": [(55.9533, -3.1883, 25), (55.8642, -4.2518, 25), (51.4816, -3.1791, 25)],
 }
 
-REGION_OPTIONS = ["🇬🇧 All UK Regions (National Multi-Region Feed)"] + list(REGIONAL_HUBS.keys())
-
 TRADE_MAPPING = [
     ("New Builds & Self-Builds", ["new dwelling", "erection of dwelling", "demolition and erection", "self build", "replacement dwelling"], 220000, "Phase 1: Groundworks & Main Build"),
     ("Extensions & Structural Builders", ["rear extension", "side extension", "two storey", "two-storey", "single storey", "single-storey", "wrap around", "ground floor extension", "first floor extension"], 55000, "Phase 1: Immediate Tender"),
@@ -110,98 +122,84 @@ EXCLUDE_KEYWORDS = [
     "s73", "variation of condition", "telecom", "mast", "ash", "oak", "sycamore", "hedgerow"
 ]
 
-def _query_single_hub(args):
-    region_label, lat, lng, radius_km, since_date, date_field = args
-    url = "https://www.planit.org.uk/api/applics/json"
-    params = {"lat": lat, "lng": lng, "krad": radius_km, "pg_sz": 300, date_field: since_date}
-    headers = {"User-Agent": "SiteRadarUK-Enterprise/7.0"}
-    try:
-        resp = requests.get(url, params=params, headers=headers, timeout=35)
-        if resp.status_code == 200:
-            return [(region_label, r) for r in resp.json().get("records", [])]
-    except Exception:
-        pass
-    return []
-
-@st.cache_data(ttl=3600)
-def fetch_region_data(selection, days_back):
+@st.cache_data(ttl=3600, show_spinner=False)
+def fetch_region_data(region_name, days_back):
+    hubs = REGIONAL_HUBS[region_name]
     since_date = (datetime.now() - timedelta(days=days_back)).strftime("%Y-%m-%d")
-
-    tasks = []
-    if selection.startswith("🇬🇧 All UK"):
-        # Query top hub across all 24 UK regions concurrently for fast national coverage
-        for reg_name, hubs in REGIONAL_HUBS.items():
-            lat, lng, rad = hubs[0]
-            tasks.append((reg_name, lat, lng, rad, since_date, "start_date"))
-            tasks.append((reg_name, lat, lng, rad, since_date, "decided_date"))
-    else:
-        for lat, lng, rad in REGIONAL_HUBS[selection]:
-            tasks.append((selection, lat, lng, rad, since_date, "start_date"))
-            tasks.append((selection, lat, lng, rad, since_date, "decided_date"))
-
-    raw_items = []
-    with ThreadPoolExecutor(max_workers=12) as pool:
-        for batch in pool.map(_query_single_hub, tasks):
-            raw_items.extend(batch)
+    url = "https://www.planit.org.uk/api/applics/json"
+    headers = {"User-Agent": "SiteRadarUK-Enterprise/8.0"}
 
     seen_uids = set()
     leads = []
 
-    for reg_label, rec in raw_items:
-        uid = rec.get("uid") or rec.get("name")
-        if uid in seen_uids:
-            continue
-        seen_uids.add(uid)
+    # Sequential polite requests with 0.35s spacing so PlanIt never rate-limits (HTTP 429)
+    for lat, lng, radius_km in hubs:
+        for query_param in [{"start_date": since_date}, {"decided_date": since_date}]:
+            params = {"lat": lat, "lng": lng, "krad": radius_km, "pg_sz": 300, **query_param}
+            try:
+                resp = requests.get(url, params=params, headers=headers, timeout=45)
+                if resp.status_code != 200:
+                    time.sleep(1.0)
+                    continue
+                records = resp.json().get("records", [])
+                time.sleep(0.35)
+            except Exception:
+                continue
 
-        status = str(rec.get("app_state") or "Undecided")
-        if any(b in status.lower() for b in ["withdrawn", "refused", "rejected", "invalid"]):
-            continue
+            for rec in records:
+                uid = rec.get("uid") or rec.get("name")
+                if uid in seen_uids:
+                    continue
+                seen_uids.add(uid)
 
-        desc = str(rec.get("description") or "")
-        desc_lower = desc.lower()
-        if not desc or any(bad in desc_lower for bad in EXCLUDE_KEYWORDS):
-            continue
+                status = str(rec.get("app_state") or "Undecided")
+                if any(b in status.lower() for b in ["withdrawn", "refused", "rejected", "invalid"]):
+                    continue
 
-        matched_trades = []
-        est_val = 0
-        supply_phase = "Phase 1: Immediate Tender"
-        for trade_label, kws, base_val, phase in TRADE_MAPPING:
-            if any(kw in desc_lower for kw in kws):
-                matched_trades.append(trade_label)
-                if base_val >= est_val:
-                    est_val = base_val
-                    supply_phase = phase
+                desc = str(rec.get("description") or "")
+                desc_lower = desc.lower()
+                if not desc or any(bad in desc_lower for bad in EXCLUDE_KEYWORDS):
+                    continue
 
-        if not matched_trades:
-            continue
+                matched_trades = []
+                est_val = 0
+                supply_phase = "Phase 1: Immediate Tender"
+                for trade_label, kws, base_val, phase in TRADE_MAPPING:
+                    if any(kw in desc_lower for kw in kws):
+                        matched_trades.append(trade_label)
+                        if base_val >= est_val:
+                            est_val = base_val
+                            supply_phase = phase
 
-        other = rec.get("other_fields") or {}
-        agent = next((str(other[k]).strip() for k in ["agent_company", "agent_name", "applicant_name"]
-                      if other.get(k) and "see source" not in str(other[k]).lower()), "Homeowner Direct")
+                if not matched_trades:
+                    continue
 
-        is_approved = any(w in status.lower() for w in ["permit", "approv", "grant"])
-        stage = "Approved (Ready to Build)" if is_approved else "Submitted (Quote Window)"
-        address = str(rec.get("address") or "")
-        street_view_url = f"https://www.google.com/maps/search/?api=1&query={urllib.parse.quote(address)}"
+                other = rec.get("other_fields") or {}
+                agent = next((str(other[k]).strip() for k in ["agent_company", "agent_name", "applicant_name"]
+                              if other.get(k) and "see source" not in str(other[k]).lower()), "Homeowner Direct")
 
-        leads.append({
-            "Region": reg_label.split("—")[0].strip(),
-            "Council": str(rec.get("area_name") or ""),
-            "Reference": str(rec.get("name") or ""),
-            "Stage": stage,
-            "Supply Timing": supply_phase,
-            "Date": str(rec.get("decided_date") or rec.get("start_date") or ""),
-            "Trade Categories": ", ".join(matched_trades),
-            "Est. Value (£)": est_val,
-            "Site Address": address,
-            "Postcode": str(rec.get("postcode") or ""),
-            "Architect / Agent": agent,
-            "Description": desc,
-            "Inspect Site": street_view_url,
-            "Portal Link": str(rec.get("url") or ""),
-            "lat": rec.get("location_y"),
-            "lon": rec.get("location_x")
-        })
+                is_approved = any(w in status.lower() for w in ["permit", "approv", "grant"])
+                stage = "Approved (Ready to Build)" if is_approved else "Submitted (Quote Window)"
+                address = str(rec.get("address") or "")
+                street_view_url = f"https://www.google.com/maps/search/?api=1&query={urllib.parse.quote(address)}"
+
+                leads.append({
+                    "Council": str(rec.get("area_name") or ""),
+                    "Reference": str(rec.get("name") or ""),
+                    "Stage": stage,
+                    "Supply Timing": supply_phase,
+                    "Date": str(rec.get("decided_date") or rec.get("start_date") or ""),
+                    "Trade Categories": ", ".join(matched_trades),
+                    "Est. Value (£)": est_val,
+                    "Site Address": address,
+                    "Postcode": str(rec.get("postcode") or ""),
+                    "Architect / Agent": agent,
+                    "Description": desc,
+                    "Inspect Site": street_view_url,
+                    "Portal Link": str(rec.get("url") or ""),
+                    "lat": rec.get("location_y"),
+                    "lon": rec.get("location_x")
+                })
 
     return pd.DataFrame(leads)
 
@@ -236,7 +234,7 @@ def build_styled_excel(df_export):
         for c in range(1, ws.max_column + 1):
             cell = ws.cell(row=r, column=c)
             cell.border = thin_border
-            cell.alignment = Alignment(vertical="center", wrap_text=(c == 12))
+            cell.alignment = Alignment(vertical="center", wrap_text=(c == 11))
             if r % 2 == 0:
                 cell.fill = zebra_fill
 
@@ -258,7 +256,7 @@ def generate_docx_pack(df_export, sender_company, sender_phone):
         doc.add_paragraph(f"To The Homeowner,\n{row['Site Address']}")
         doc.add_paragraph("Dear Homeowner,")
         doc.add_paragraph(
-            f"We noticed your recent planning application ({row['Reference']}) for "
+            f"We noticed your planning application ({row['Reference']}) for "
             f"{str(row['Description']).rstrip('.')} at {row['Site Address']}."
         )
         doc.add_paragraph(
@@ -283,9 +281,10 @@ if "auth_user" not in st.session_state:
     st.session_state.auth_user = VALID_CLIENT_KEYS["DEMO-UK-2026"]
 
 st.markdown(f"""
-<div class="hero-banner">
-    <div class="hero-title">🏗️ SiteRadar UK — National Construction & Planning Intelligence</div>
-    <div class="hero-sub">Active License: <strong>{st.session_state.auth_user['company']}</strong> &nbsp;|&nbsp; 24 UK Regions & Counties &bull; Dual-Stage Statutory Feeds &bull; Architect Mapping & Outreach</div>
+<div class="hero-card">
+    <div class="hero-badge">Enterprise Construction Intelligence &bull; 24 UK Regions</div>
+    <div class="hero-title">🏗️ SiteRadar UK — Live Planning & Tender Portal</div>
+    <div class="hero-sub">Active License: <strong>{st.session_state.auth_user['company']}</strong> &nbsp;|&nbsp; Real-Time Council Feeds, Architect Leaderboard & Automated Homeowner Mail-Merge</div>
 </div>
 """, unsafe_allow_html=True)
 
@@ -305,26 +304,26 @@ with st.sidebar:
     if locked_reg:
         selected_region = st.selectbox("1. Locked Territory", [locked_reg], disabled=True)
     else:
-        selected_region = st.selectbox("1. UK County / Region", REGION_OPTIONS, index=0)
+        selected_region = st.selectbox("1. UK County / Region (24 Available)", list(REGIONAL_HUBS.keys()), index=0)
 
-    days_window = st.slider("2. Lookback Window (Days)", min_value=3, max_value=30, value=14)
-    postcode_search = st.text_input("3. Postcode Prefix (e.g. NR7, CB2, SW1, M1)", "").strip().upper()
+    days_window = st.slider("2. Lookback Window (Days)", min_value=3, max_value=30, value=21)
+    postcode_search = st.text_input("3. Postcode Prefix (e.g. NR7, CB2, SW1)", "").strip().upper()
 
     st.markdown("---")
     st.markdown("### ✉️ Customise Outreach Templates")
     client_company = st.text_input("Contractor Company Name", st.session_state.auth_user["company"])
     client_phone = st.text_input("Contractor Phone Number", "07700 900123")
 
-with st.spinner(f"Aggregating statutory council portals across {selected_region}..."):
+with st.spinner(f"Scanning submitted & approved council records across {selected_region}..."):
     df = fetch_region_data(selected_region, days_window)
 
 if df.empty:
-    st.warning("No matching projects found in this window. Expand the Lookback Window slider.")
+    st.warning("No matching projects found in this window. Expand the Lookback Window slider or switch regions.")
 else:
     f1, f2, f3 = st.columns([1.2, 1.8, 1])
     with f1:
         councils = sorted(df["Council"].dropna().unique().tolist())
-        selected_councils = st.multiselect("Filter by Local Council(s)", councils, placeholder="All Councils")
+        selected_councils = st.multiselect("Filter by Local Council(s)", councils, placeholder="All Councils in Territory")
     with f2:
         all_trades = [t[0] for t in TRADE_MAPPING]
         selected_trades = st.multiselect("Filter by Trade Sector(s)", all_trades, placeholder="All 10 Trade Sectors")
@@ -345,13 +344,13 @@ else:
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("Verified Construction Leads", f"{len(filtered):,}")
     m2.metric("Est. Territory Pipeline", f"£{filtered['Est. Value (£)'].sum():,.0f}")
-    m3.metric("Active Councils Covered", f"{filtered['Council'].nunique()}")
+    m3.metric("Approved (Ready to Start)", f"{(filtered['Stage'] == 'Approved (Ready to Build)').sum()}")
     m4.metric("Named Architects / Agents", f"{(filtered['Architect / Agent'] != 'Homeowner Direct').sum()}")
 
     tab1, tab2, tab3, tab4 = st.tabs([
         "📋 Live Tender Feed",
         "🏛️ Architect & Agent Leaderboard",
-        "🗺️ UK Territory Map",
+        "🗺️ Territory Map",
         "✉️ Homeowner & Architect Outreach"
     ])
 
@@ -370,7 +369,7 @@ else:
 
     with tab2:
         st.markdown("#### Top Active Architectural Practices & Planning Agents")
-        st.caption("Contact these practices to join their preferred local builder and subcontractor tender lists.")
+        st.caption("Contact these practices directly to join their preferred local builder and subcontractor tender lists.")
         arch_df = filtered[filtered["Architect / Agent"] != "Homeowner Direct"]
         if arch_df.empty:
             st.info("No named architectural practices found in this filtered subset.")
@@ -395,8 +394,7 @@ else:
     with tab3:
         map_df = filtered.dropna(subset=["lat", "lon"])
         if not map_df.empty:
-            zoom_lvl = 5 if selected_region.startswith("🇬🇧 All UK") else 9
-            st.map(map_df[["lat", "lon"]], zoom=zoom_lvl)
+            st.map(map_df[["lat", "lon"]], zoom=9)
         else:
             st.info("Map coordinates unavailable for this filter selection.")
 
@@ -419,7 +417,7 @@ To The Homeowner,
 
 Dear Homeowner,
 
-We noticed your recent planning application ({row['Reference']}) for {str(row['Description']).rstrip('.')} at {row['Site Address']}.
+We noticed your planning application ({row['Reference']}) for {str(row['Description']).rstrip('.')} at {row['Site Address']}.
 
 As an established local specialist covering {str(row['Trade Categories']).lower()} across {row['Council']}, we work directly with homeowners and local architects to deliver projects on time and on fixed-price budgets.
 
