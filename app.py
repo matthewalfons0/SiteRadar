@@ -1,3 +1,4 @@
+
 import io
 import urllib.parse
 import requests
@@ -75,41 +76,41 @@ VALID_CLIENT_KEYS = {
     "CAMB-LOFT-02": {"company": "Cambridge Loft & Extension Co", "locked_region": "Cambridgeshire & Peterborough (CB / PE)"},
 }
 
-# Fast 25km radius centres so PlanIt responds in <4 seconds without spatial timeouts
+# Calibrated spatial radii: 25km for counties, 12km for major cities, 6km for dense London boroughs
 REGIONAL_CENTRES = {
     "Norfolk & Norwich (NR)": (52.6309, 1.2974, 25),
     "Suffolk & Ipswich (IP / CO)": (52.0567, 1.1482, 25),
     "Cambridgeshire & Peterborough (CB / PE)": (52.2053, 0.1218, 25),
     "Essex — Chelmsford & Mid-Essex (CM)": (51.7356, 0.4685, 25),
     "Essex — Colchester & Tendring (CO)": (51.8959, 0.8919, 25),
-    "Hertfordshire — St Albans & Stevenage (AL / SG)": (51.7520, -0.3360, 24),
-    "Bedfordshire & Milton Keynes (LU / MK)": (52.0406, -0.7594, 24),
-    "Greater London — South West & Surrey Border (SW / TW / KT)": (51.4400, -0.3000, 14),
-    "Greater London — South East & Kent Border (SE / BR / CR)": (51.4000, -0.0200, 14),
-    "Greater London — North & West (N / NW / HA / UB)": (51.5800, -0.2200, 14),
-    "Greater London — East & Essex Border (E / IG / RM)": (51.5600, 0.0800, 14),
-    "Surrey — Guildford & Woking (GU / KT)": (51.2362, -0.5704, 24),
+    "Hertfordshire — St Albans & Stevenage (AL / SG)": (51.7520, -0.3360, 22),
+    "Bedfordshire & Milton Keynes (LU / MK)": (52.0406, -0.7594, 22),
+    "Greater London — South West & Surrey Border (SW / TW / KT)": (51.4400, -0.3000, 6),
+    "Greater London — South East & Kent Border (SE / BR / CR)": (51.4000, -0.0200, 6),
+    "Greater London — North & West (N / NW / HA / UB)": (51.5800, -0.2200, 6),
+    "Greater London — East & Essex Border (E / IG / RM)": (51.5600, 0.0800, 6),
+    "Surrey — Guildford & Woking (GU / KT)": (51.2362, -0.5704, 22),
     "Kent — Maidstone & Mid-Kent (ME / TN)": (51.2787, 0.5217, 25),
     "Kent — Canterbury & East Kent (CT)": (51.2802, 1.0789, 25),
-    "Sussex — Brighton & Mid-Sussex (BN / RH)": (50.8225, -0.1372, 25),
-    "Hampshire — Southampton & Winchester (SO)": (50.9097, -1.4044, 25),
-    "Dorset — Bournemouth & Poole (BH)": (50.7192, -1.8808, 25),
-    "Berkshire — Reading & Windsor (RG / SL)": (51.4543, -0.9781, 24),
-    "Oxfordshire — Oxford & Cherwell (OX)": (51.7520, -1.2577, 25),
-    "Bristol & Bath (BS / BA)": (51.4545, -2.5879, 24),
-    "Gloucestershire — Cheltenham & Gloucester (GL)": (51.8642, -2.2382, 25),
+    "Sussex — Brighton & Mid-Sussex (BN / RH)": (50.8225, -0.1372, 22),
+    "Hampshire — Southampton & Winchester (SO)": (50.9097, -1.4044, 22),
+    "Dorset — Bournemouth & Poole (BH)": (50.7192, -1.8808, 22),
+    "Berkshire — Reading & Windsor (RG / SL)": (51.4543, -0.9781, 20),
+    "Oxfordshire — Oxford & Cherwell (OX)": (51.7520, -1.2577, 24),
+    "Bristol & Bath (BS / BA)": (51.4545, -2.5879, 16),
+    "Gloucestershire — Cheltenham & Gloucester (GL)": (51.8642, -2.2382, 24),
     "Devon — Exeter & South Devon (EX / TQ)": (50.7184, -3.5339, 25),
-    "West Midlands — Birmingham & Solihull (B)": (52.4862, -1.8904, 22),
-    "East Midlands — Nottingham & Derby (NG / DE)": (52.9548, -1.1581, 24),
-    "East Midlands — Leicester (LE)": (52.6369, -1.1398, 24),
-    "North West — Greater Manchester (M / SK / WA)": (53.4808, -2.2426, 22),
-    "North West — Liverpool & Merseyside (L / CH)": (53.4084, -2.9916, 22),
-    "Yorkshire — Leeds & Bradford (LS / BD)": (53.8008, -1.5491, 22),
-    "Yorkshire — Sheffield & South Yorks (S)": (53.3811, -1.4701, 22),
-    "North East — Newcastle & Tyneside (NE)": (54.9783, -1.6178, 22),
-    "Scotland — Edinburgh & Lothian (EH)": (55.9533, -3.1883, 22),
-    "Scotland — Glasgow & Clyde (G)": (55.8642, -4.2518, 22),
-    "Wales — Cardiff & Vale (CF)": (51.4816, -3.1791, 22),
+    "West Midlands — Birmingham & Solihull (B)": (52.4862, -1.8904, 12),
+    "East Midlands — Nottingham & Derby (NG / DE)": (52.9548, -1.1581, 16),
+    "East Midlands — Leicester (LE)": (52.6369, -1.1398, 18),
+    "North West — Greater Manchester (M / SK / WA)": (53.4808, -2.2426, 12),
+    "North West — Liverpool & Merseyside (L / CH)": (53.4084, -2.9916, 12),
+    "Yorkshire — Leeds & Bradford (LS / BD)": (53.8008, -1.5491, 12),
+    "Yorkshire — Sheffield & South Yorks (S)": (53.3811, -1.4701, 14),
+    "North East — Newcastle & Tyneside (NE)": (54.9783, -1.6178, 14),
+    "Scotland — Edinburgh & Lothian (EH)": (55.9533, -3.1883, 14),
+    "Scotland — Glasgow & Clyde (G)": (55.8642, -4.2518, 14),
+    "Wales — Cardiff & Vale (CF)": (51.4816, -3.1791, 16),
 }
 
 TRADE_MAPPING = [
@@ -135,9 +136,11 @@ EXCLUDE_KEYWORDS = [
 def _cached_planit_call(lat, lng, radius_km, start_date):
     url = "https://www.planit.org.uk/api/applics/json"
     headers = {"User-Agent": "SiteRadarUK/1.0"}
+    last_err = None
 
-    # Primary fast query (25km, pg_sz=200), with automatic fallback to tighter 15km radius if PlanIt is slow
-    for rad, page_size, timeout_sec in [(radius_km, 200, 20), (max(12, radius_km - 10), 100, 25)]:
+    # Primary query + automatic half-radius fallback for ultra-dense urban zones
+    half_rad = max(3, radius_km // 2)
+    for rad, page_size, timeout_sec in [(radius_km, 200, 20), (half_rad, 100, 25)]:
         params = {
             "lat": lat,
             "lng": lng,
@@ -489,4 +492,3 @@ Best regards,
                 mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 width="stretch"
             )
-            
