@@ -17,6 +17,7 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
+# Clean Light-Mode Enterprise SaaS Styling
 st.markdown("""
 <style>
     #MainMenu {visibility: hidden;}
@@ -29,7 +30,7 @@ st.markdown("""
         border-radius: 14px;
         padding: 24px 30px;
         margin-bottom: 22px;
-        box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.45);
+        box-shadow: 0 8px 20px -4px rgba(15, 23, 42, 0.25);
     }
     .hero-badge {
         display: inline-block;
@@ -47,25 +48,25 @@ st.markdown("""
     .hero-title {font-size: 1.85rem; font-weight: 700; color: #FFFFFF; margin: 0; line-height: 1.2;}
     .hero-sub {font-size: 0.95rem; color: #CBD5E1; margin-top: 8px;}
     div[data-testid="metric-container"] {
-        background: #111827;
-        border: 1px solid #1F2937;
-        border-top: 3px solid #3B82F6;
+        background: #FFFFFF;
+        border: 1px solid #E2E8F0;
+        border-top: 3px solid #2563EB;
         padding: 18px 20px;
         border-radius: 12px;
-        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+        box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
     }
     .stTabs [data-baseweb="tab-list"] {gap: 8px; margin-bottom: 14px;}
     .stTabs [data-baseweb="tab"] {
-        background-color: #111827;
+        background-color: #F8FAFC;
         border-radius: 8px;
         padding: 10px 18px;
-        border: 1px solid #1F2937;
+        border: 1px solid #E2E8F0;
         font-weight: 600;
     }
     .stTabs [aria-selected="true"] {
-        background-color: #2563EB !important;
+        background-color: #1D4ED8 !important;
         color: #FFFFFF !important;
-        border-color: #3B82F6 !important;
+        border-color: #1D4ED8 !important;
     }
 </style>
 """, unsafe_allow_html=True)
@@ -76,31 +77,34 @@ VALID_CLIENT_KEYS = {
     "CAMB-LOFT-02": {"company": "Cambridge Loft & Extension Co", "locked_region": "Cambridgeshire & Peterborough (CB / PE)"},
 }
 
-REGIONAL_HUBS = {
-    "Norfolk & Norwich (NR)": [(52.6309, 1.2974, 32), (52.6060, 1.7298, 22), (52.7540, 0.4020, 25)],
-    "Suffolk & Ipswich (IP / CO)": [(52.0567, 1.1482, 30), (52.2474, 0.7183, 25)],
-    "Cambridgeshire & Peterborough (CB / PE)": [(52.2053, 0.1218, 30), (52.5695, -0.2405, 25)],
-    "Essex — Chelmsford, Colchester & Southend (CM / CO / SS)": [(51.7356, 0.4685, 30), (51.8959, 0.8919, 25)],
-    "Hertfordshire & Bedfordshire (AL / SG / LU / MK)": [(51.7520, -0.3360, 30), (52.0406, -0.7594, 25)],
-    "Greater London — South & West (SW / TW / KT / CR / SM)": [(51.4613, -0.3037, 18), (51.3762, -0.0982, 18)],
-    "Greater London — North & East (N / NW / E / EN / IG)": [(51.5900, -0.1500, 18), (51.5500, 0.0500, 18)],
-    "Surrey — Guildford, Woking & Reigate (GU / KT / RH)": [(51.2362, -0.5704, 30), (51.2400, -0.2050, 22)],
-    "Kent — Maidstone, Canterbury & Sevenoaks (ME / CT / TN)": [(51.2787, 0.5217, 30), (51.2802, 1.0789, 25)],
-    "Sussex — Brighton, Crawley & Chichester (BN / RH / PO)": [(50.8225, -0.1372, 30), (50.8365, -0.7792, 25)],
-    "Hampshire & Dorset (SO / PO / BH)": [(50.9097, -1.4044, 30), (50.7192, -1.8808, 25)],
-    "Berkshire & Oxfordshire (RG / SL / OX)": [(51.4543, -0.9781, 30), (51.7520, -1.2577, 25)],
-    "Buckinghamshire & Northamptonshire (HP / MK / NN)": [(51.8156, -0.8084, 30), (52.2405, -0.9027, 25)],
-    "Bristol, Bath & Somerset (BS / BA / TA)": [(51.4545, -2.5879, 30), (51.0150, -3.1029, 25)],
-    "Gloucestershire & Wiltshire (GL / SN / BA)": [(51.8642, -2.2382, 30), (51.5558, -1.7797, 25)],
-    "Devon & Cornwall (EX / PL / TR)": [(50.7184, -3.5339, 30), (50.3755, -4.1427, 25)],
-    "West Midlands — Birmingham, Solihull & Coventry (B / CV / WS)": [(52.4862, -1.8904, 30), (52.4068, -1.5197, 22)],
-    "East Midlands — Nottingham, Leicester & Derby (NG / LE / DE)": [(52.9548, -1.1581, 30), (52.6369, -1.1398, 25)],
-    "Lincolnshire & Humberside (LN / DN / HU)": [(53.2307, -0.5406, 30), (53.7676, -0.3274, 25)],
-    "North West — Manchester, Cheshire & Liverpool (M / WA / L / SK)": [(53.4808, -2.2426, 30), (53.4084, -2.9916, 25)],
-    "Lancashire & Cumbria (PR / BB / LA / CA)": [(53.7632, -2.7031, 30), (54.8925, -2.9329, 25)],
-    "Yorkshire — Leeds, Sheffield & York (LS / S / YO)": [(53.8008, -1.5491, 30), (53.3811, -1.4701, 25)],
-    "North East — Newcastle, Durham & Teesside (NE / DH / TS)": [(54.9783, -1.6178, 30), (54.5742, -1.2350, 25)],
-    "Scotland & Wales — Edinburgh, Glasgow & Cardiff (EH / G / CF)": [(55.9533, -3.1883, 25), (55.8642, -4.2518, 25), (51.4816, -3.1791, 25)],
+# Single wide-radius centre per region = 1 API call instead of 3 (prevents HTTP 429 rate limits)
+REGIONAL_CENTRES = {
+    "Norfolk & Norwich (NR)": (52.6309, 1.2974, 45),
+    "Suffolk & Ipswich (IP / CO)": (52.1872, 0.9708, 45),
+    "Cambridgeshire & Peterborough (CB / PE)": (52.3500, -0.0500, 45),
+    "Essex — Chelmsford, Colchester & Southend (CM / CO / SS)": (51.7356, 0.5685, 42),
+    "Hertfordshire & Bedfordshire (AL / SG / LU / MK)": (51.8787, -0.4200, 42),
+    "Greater London — South & West (SW / TW / KT / CR / SM)": (51.4300, -0.2200, 22),
+    "Greater London — North & East (N / NW / E / EN / IG)": (51.5700, -0.0500, 22),
+    "Surrey — Guildford, Woking & Reigate (GU / KT / RH)": (51.2362, -0.4000, 38),
+    "Kent — Maidstone, Canterbury & Sevenoaks (ME / CT / TN)": (51.2787, 0.7217, 45),
+    "Sussex — Brighton, Crawley & Chichester (BN / RH / PO)": (50.9000, -0.3500, 45),
+    "Hampshire & Dorset (SO / PO / BH)": (50.9097, -1.5500, 45),
+    "Berkshire & Oxfordshire (RG / SL / OX)": (51.5800, -1.1000, 42),
+    "Buckinghamshire & Northamptonshire (HP / MK / NN)": (52.0406, -0.8200, 42),
+    "Bristol, Bath & Somerset (BS / BA / TA)": (51.3500, -2.6500, 45),
+    "Gloucestershire & Wiltshire (GL / SN / BA)": (51.7000, -2.0000, 45),
+    "Devon & Cornwall (EX / PL / TR)": (50.5500, -3.8500, 50),
+    "West Midlands — Birmingham, Solihull & Coventry (B / CV / WS)": (52.4500, -1.7500, 38),
+    "East Midlands — Nottingham, Leicester & Derby (NG / LE / DE)": (52.8000, -1.2000, 45),
+    "Lincolnshire & Humberside (LN / DN / HU)": (53.4500, -0.4500, 50),
+    "North West — Manchester, Cheshire & Liverpool (M / WA / L / SK)": (53.4300, -2.5500, 42),
+    "Lancashire & Cumbria (PR / BB / LA / CA)": (54.0500, -2.7500, 50),
+    "Yorkshire — Leeds, Sheffield & York (LS / S / YO)": (53.6500, -1.4500, 48),
+    "North East — Newcastle, Durham & Teesside (NE / DH / TS)": (54.7800, -1.4500, 45),
+    "Scotland — Edinburgh & Lothian (EH)": (55.9533, -3.1883, 38),
+    "Scotland — Glasgow & Clyde (G)": (55.8642, -4.2518, 38),
+    "Wales — Cardiff, Newport & Swansea (CF / NP / SA)": (51.5500, -3.4500, 45),
 }
 
 TRADE_MAPPING = [
@@ -122,106 +126,97 @@ EXCLUDE_KEYWORDS = [
     "s73", "variation of condition", "telecom", "mast", "ash", "oak", "sycamore", "hedgerow"
 ]
 
-def _fetch_live_from_api(region_name, days_back):
-    hubs = REGIONAL_HUBS[region_name]
-    start_date = (datetime.now() - timedelta(days=days_back)).strftime("%Y-%m-%d")
-    end_date = datetime.now().strftime("%Y-%m-%d")
+@st.cache_data(ttl=86400, show_spinner=False)
+def _cached_planit_call(lat, lng, radius_km, start_date, end_date):
     url = "https://www.planit.org.uk/api/applics/json"
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
-        "Accept": "application/json"
+    params = {
+        "lat": lat,
+        "lng": lng,
+        "krad": radius_km,
+        "start_date": start_date,
+        "end_date": end_date,
+        "pg_sz": 500
     }
+    headers = {"User-Agent": "SiteRadarUK/1.0 (Commercial Construction Intelligence)"}
 
-    seen_uids = set()
-    leads = []
-    api_errors = []
-
-    for idx, (lat, lng, radius_km) in enumerate(hubs):
-        if idx > 0:
-            time.sleep(1.1)
-        params = {
-            "lat": lat,
-            "lng": lng,
-            "krad": radius_km,
-            "start_date": start_date,
-            "end_date": end_date,
-            "pg_sz": 500
-        }
-        try:
-            resp = requests.get(url, params=params, headers=headers, timeout=45)
-            if resp.status_code != 200:
-                api_errors.append(f"HTTP {resp.status_code}")
-                continue
-            records = resp.json().get("records", [])
-        except Exception as exc:
-            api_errors.append(str(exc))
+    for attempt in range(2):
+        resp = requests.get(url, params=params, headers=headers, timeout=45)
+        if resp.status_code == 200:
+            return resp.json().get("records", []), None
+        if resp.status_code == 429 and attempt == 0:
+            wait_sec = min(int(resp.headers.get("Retry-After", 4)), 8)
+            time.sleep(wait_sec)
             continue
-
-        for rec in records:
-            uid = rec.get("uid") or rec.get("name")
-            if uid in seen_uids:
-                continue
-            seen_uids.add(uid)
-
-            status = str(rec.get("app_state") or "Undecided")
-            if any(b in status.lower() for b in ["withdrawn", "refused", "rejected", "invalid"]):
-                continue
-
-            desc = str(rec.get("description") or "")
-            desc_lower = desc.lower()
-            if not desc or any(bad in desc_lower for bad in EXCLUDE_KEYWORDS):
-                continue
-
-            matched_trades = []
-            est_val = 0
-            supply_phase = "Phase 1: Immediate Tender"
-            for trade_label, kws, base_val, phase in TRADE_MAPPING:
-                if any(kw in desc_lower for kw in kws):
-                    matched_trades.append(trade_label)
-                    if base_val >= est_val:
-                        est_val = base_val
-                        supply_phase = phase
-
-            if not matched_trades:
-                continue
-
-            other = rec.get("other_fields") or {}
-            agent = next((str(other[k]).strip() for k in ["agent_company", "agent_name", "applicant_name"]
-                          if other.get(k) and "see source" not in str(other[k]).lower()), "Homeowner Direct")
-
-            is_approved = any(w in status.lower() for w in ["permit", "approv", "grant"])
-            stage = "Approved (Ready to Build)" if is_approved else "Submitted (Quote Window)"
-            address = str(rec.get("address") or "")
-            street_view_url = f"https://www.google.com/maps/search/?api=1&query={urllib.parse.quote(address)}"
-
-            leads.append({
-                "Council": str(rec.get("area_name") or ""),
-                "Reference": str(rec.get("name") or ""),
-                "Stage": stage,
-                "Supply Timing": supply_phase,
-                "Filed Date": str(rec.get("start_date") or ""),
-                "Trade Categories": ", ".join(matched_trades),
-                "Est. Value (£)": est_val,
-                "Site Address": address,
-                "Postcode": str(rec.get("postcode") or ""),
-                "Architect / Agent": agent,
-                "Description": desc,
-                "Inspect Site": street_view_url,
-                "Portal Link": str(rec.get("url") or ""),
-                "lat": rec.get("location_y"),
-                "lon": rec.get("location_x")
-            })
-
-    return pd.DataFrame(leads), api_errors
+        return [], f"HTTP {resp.status_code}"
+    return [], "Rate limited"
 
 def get_region_leads(region_name, days_back):
-    cache_key = f"cache_{region_name}_{days_back}"
-    if cache_key in st.session_state and not st.session_state[cache_key].empty:
-        return st.session_state[cache_key], []
-    df_res, errs = _fetch_live_from_api(region_name, days_back)
-    if not df_res.empty:
-        st.session_state[cache_key] = df_res
-    return df_res, errs
+    lat, lng, radius_km = REGIONAL_CENTRES[region_name]
+    start_date = (datetime.now() - timedelta(days=days_back)).strftime("%Y-%m-%d")
+    end_date = datetime.now().strftime("%Y-%m-%d")
+
+    try:
+        records, err = _cached_planit_call(lat, lng, radius_km, start_date, end_date)
+    except Exception as exc:
+        return pd.DataFrame(), str(exc)
+
+    if err or not records:
+        # Clear empty cache entry so next click retries fresh
+        _cached_planit_call.clear()
+        return pd.DataFrame(), err
+
+    leads = []
+    for rec in records:
+        status = str(rec.get("app_state") or "Undecided")
+        if any(b in status.lower() for b in ["withdrawn", "refused", "rejected", "invalid"]):
+            continue
+
+        desc = str(rec.get("description") or "")
+        desc_lower = desc.lower()
+        if not desc or any(bad in desc_lower for bad in EXCLUDE_KEYWORDS):
+            continue
+
+        matched_trades = []
+        est_val = 0
+        supply_phase = "Phase 1: Immediate Tender"
+        for trade_label, kws, base_val, phase in TRADE_MAPPING:
+            if any(kw in desc_lower for kw in kws):
+                matched_trades.append(trade_label)
+                if base_val >= est_val:
+                    est_val = base_val
+                    supply_phase = phase
+
+        if not matched_trades:
+            continue
+
+        other = rec.get("other_fields") or {}
+        agent = next((str(other[k]).strip() for k in ["agent_company", "agent_name", "applicant_name"]
+                      if other.get(k) and "see source" not in str(other[k]).lower()), "Homeowner Direct")
+
+        is_approved = any(w in status.lower() for w in ["permit", "approv", "grant"])
+        stage = "Approved (Ready to Build)" if is_approved else "Submitted (Quote Window)"
+        address = str(rec.get("address") or "")
+        street_view_url = f"https://www.google.com/maps/search/?api=1&query={urllib.parse.quote(address)}"
+
+        leads.append({
+            "Council": str(rec.get("area_name") or ""),
+            "Reference": str(rec.get("name") or ""),
+            "Stage": stage,
+            "Supply Timing": supply_phase,
+            "Filed Date": str(rec.get("start_date") or ""),
+            "Trade Categories": ", ".join(matched_trades),
+            "Est. Value (£)": est_val,
+            "Site Address": address,
+            "Postcode": str(rec.get("postcode") or ""),
+            "Architect / Agent": agent,
+            "Description": desc,
+            "Inspect Site": street_view_url,
+            "Portal Link": str(rec.get("url") or ""),
+            "lat": rec.get("location_y"),
+            "lon": rec.get("location_x")
+        })
+
+    return pd.DataFrame(leads), None
 
 def build_styled_excel(df_export):
     buf = io.BytesIO()
@@ -302,7 +297,7 @@ if "auth_user" not in st.session_state:
 
 st.markdown(f"""
 <div class="hero-card">
-    <div class="hero-badge">Enterprise Construction Intelligence &bull; 24 UK Regions</div>
+    <div class="hero-badge">Enterprise Construction Intelligence &bull; 26 UK Regions</div>
     <div class="hero-title">🏗️ SiteRadar UK — Live Planning & Tender Portal</div>
     <div class="hero-sub">Active License: <strong>{st.session_state.auth_user['company']}</strong> &nbsp;|&nbsp; Real-Time Council Feeds, Architect Leaderboard & Automated Homeowner Mail-Merge</div>
 </div>
@@ -324,13 +319,13 @@ with st.sidebar:
     if locked_reg:
         selected_region = st.selectbox("1. Locked Territory", [locked_reg], disabled=True)
     else:
-        selected_region = st.selectbox("1. UK County / Region (24 Available)", list(REGIONAL_HUBS.keys()), index=0)
+        selected_region = st.selectbox("1. UK County / Region (26 Available)", list(REGIONAL_CENTRES.keys()), index=0)
 
     days_window = st.slider("2. Lookback Window (Days)", min_value=3, max_value=30, value=21)
     postcode_search = st.text_input("3. Postcode Prefix (e.g. NR7, CB2, SW1)", "").strip().upper()
 
     if st.button("🔄 Refresh Live Council Feed", width="stretch"):
-        st.session_state.pop(f"cache_{selected_region}_{days_window}", None)
+        _cached_planit_call.clear()
         st.rerun()
 
     st.markdown("---")
@@ -338,13 +333,13 @@ with st.sidebar:
     client_company = st.text_input("Contractor Company Name", st.session_state.auth_user["company"])
     client_phone = st.text_input("Contractor Phone Number", "07700 900123")
 
-with st.spinner(f"Aggregating statutory council portals across {selected_region}..."):
-    df, errs = get_region_leads(selected_region, days_window)
+with st.spinner(f"Fetching statutory council records across {selected_region}..."):
+    df, err_msg = get_region_leads(selected_region, days_window)
 
 if df.empty:
-    st.warning("No matching projects returned on this pass. Click 'Refresh Live Council Feed' in the sidebar or expand the Lookback Window slider.")
-    if errs:
-        st.caption(f"API status note: {', '.join(set(errs))}")
+    st.warning("The statutory data feed is temporarily rate-limited on this shared cloud node. Wait 10 seconds and click 'Refresh Live Council Feed' in the sidebar.")
+    if err_msg:
+        st.caption(f"Feed status: {err_msg}")
 else:
     f1, f2, f3 = st.columns([1.2, 1.8, 1])
     with f1:
@@ -490,3 +485,4 @@ Best regards,
                 mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 width="stretch"
             )
+            
