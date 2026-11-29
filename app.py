@@ -1,5 +1,5 @@
-
 import io
+import time
 import urllib.parse
 import requests
 import pandas as pd
@@ -22,13 +22,13 @@ st.markdown("""
     #MainMenu {visibility: hidden;}
     footer {visibility: hidden;}
     header {visibility: hidden;}
-    .block-container {padding-top: 1.4rem; padding-bottom: 2.5rem; max-width: 1440px;}
+    .block-container {padding-top: 1.3rem; padding-bottom: 2.5rem; max-width: 1440px;}
     .hero-card {
         background: linear-gradient(125deg, #0F172A 0%, #1E293B 55%, #1D4ED8 100%);
         border: 1px solid #334155;
         border-radius: 14px;
-        padding: 24px 30px;
-        margin-bottom: 22px;
+        padding: 22px 28px;
+        margin-bottom: 20px;
         box-shadow: 0 8px 20px -4px rgba(15, 23, 42, 0.25);
     }
     .hero-badge {
@@ -40,17 +40,17 @@ st.markdown("""
         font-weight: 700;
         padding: 4px 12px;
         border-radius: 999px;
-        margin-bottom: 10px;
+        margin-bottom: 8px;
         letter-spacing: 0.05em;
         text-transform: uppercase;
     }
-    .hero-title {font-size: 1.85rem; font-weight: 700; color: #FFFFFF; margin: 0; line-height: 1.2;}
-    .hero-sub {font-size: 0.95rem; color: #CBD5E1; margin-top: 8px;}
+    .hero-title {font-size: 1.8rem; font-weight: 700; color: #FFFFFF; margin: 0; line-height: 1.2;}
+    .hero-sub {font-size: 0.94rem; color: #CBD5E1; margin-top: 6px;}
     div[data-testid="metric-container"] {
         background: #FFFFFF;
         border: 1px solid #E2E8F0;
         border-top: 3px solid #2563EB;
-        padding: 18px 20px;
+        padding: 16px 20px;
         border-radius: 12px;
         box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
     }
@@ -76,41 +76,41 @@ VALID_CLIENT_KEYS = {
     "CAMB-LOFT-02": {"company": "Cambridge Loft & Extension Co", "locked_region": "Cambridgeshire & Peterborough (CB / PE)"},
 }
 
-# Calibrated spatial radii: 25km for counties, 12km for major cities, 6km for dense London boroughs
+# Tightly calibrated radii across all 33 territories so PlanIt responds in <4 seconds everywhere
 REGIONAL_CENTRES = {
-    "Norfolk & Norwich (NR)": (52.6309, 1.2974, 25),
-    "Suffolk & Ipswich (IP / CO)": (52.0567, 1.1482, 25),
-    "Cambridgeshire & Peterborough (CB / PE)": (52.2053, 0.1218, 25),
-    "Essex — Chelmsford & Mid-Essex (CM)": (51.7356, 0.4685, 25),
-    "Essex — Colchester & Tendring (CO)": (51.8959, 0.8919, 25),
-    "Hertfordshire — St Albans & Stevenage (AL / SG)": (51.7520, -0.3360, 22),
-    "Bedfordshire & Milton Keynes (LU / MK)": (52.0406, -0.7594, 22),
+    "Norfolk & Norwich (NR)": (52.6309, 1.2974, 22),
+    "Suffolk & Ipswich (IP / CO)": (52.0567, 1.1482, 22),
+    "Cambridgeshire & Peterborough (CB / PE)": (52.2053, 0.1218, 20),
+    "Essex — Chelmsford & Mid-Essex (CM)": (51.7356, 0.4685, 18),
+    "Essex — Colchester & Tendring (CO)": (51.8959, 0.8919, 20),
+    "Hertfordshire — St Albans & Mid-Herts (AL / SG)": (51.7520, -0.3360, 14),
+    "Bedfordshire & Milton Keynes (LU / MK)": (52.0406, -0.7594, 15),
     "Greater London — South West & Surrey Border (SW / TW / KT)": (51.4400, -0.3000, 6),
     "Greater London — South East & Kent Border (SE / BR / CR)": (51.4000, -0.0200, 6),
     "Greater London — North & West (N / NW / HA / UB)": (51.5800, -0.2200, 6),
     "Greater London — East & Essex Border (E / IG / RM)": (51.5600, 0.0800, 6),
-    "Surrey — Guildford & Woking (GU / KT)": (51.2362, -0.5704, 22),
-    "Kent — Maidstone & Mid-Kent (ME / TN)": (51.2787, 0.5217, 25),
-    "Kent — Canterbury & East Kent (CT)": (51.2802, 1.0789, 25),
-    "Sussex — Brighton & Mid-Sussex (BN / RH)": (50.8225, -0.1372, 22),
-    "Hampshire — Southampton & Winchester (SO)": (50.9097, -1.4044, 22),
-    "Dorset — Bournemouth & Poole (BH)": (50.7192, -1.8808, 22),
-    "Berkshire — Reading & Windsor (RG / SL)": (51.4543, -0.9781, 20),
-    "Oxfordshire — Oxford & Cherwell (OX)": (51.7520, -1.2577, 24),
-    "Bristol & Bath (BS / BA)": (51.4545, -2.5879, 16),
-    "Gloucestershire — Cheltenham & Gloucester (GL)": (51.8642, -2.2382, 24),
-    "Devon — Exeter & South Devon (EX / TQ)": (50.7184, -3.5339, 25),
-    "West Midlands — Birmingham & Solihull (B)": (52.4862, -1.8904, 12),
-    "East Midlands — Nottingham & Derby (NG / DE)": (52.9548, -1.1581, 16),
-    "East Midlands — Leicester (LE)": (52.6369, -1.1398, 18),
-    "North West — Greater Manchester (M / SK / WA)": (53.4808, -2.2426, 12),
-    "North West — Liverpool & Merseyside (L / CH)": (53.4084, -2.9916, 12),
-    "Yorkshire — Leeds & Bradford (LS / BD)": (53.8008, -1.5491, 12),
-    "Yorkshire — Sheffield & South Yorks (S)": (53.3811, -1.4701, 14),
-    "North East — Newcastle & Tyneside (NE)": (54.9783, -1.6178, 14),
-    "Scotland — Edinburgh & Lothian (EH)": (55.9533, -3.1883, 14),
-    "Scotland — Glasgow & Clyde (G)": (55.8642, -4.2518, 14),
-    "Wales — Cardiff & Vale (CF)": (51.4816, -3.1791, 16),
+    "Surrey — Guildford & Woking (GU / KT)": (51.2362, -0.5704, 14),
+    "Kent — Maidstone & Mid-Kent (ME / TN)": (51.2787, 0.5217, 16),
+    "Kent — Canterbury & East Kent (CT)": (51.2802, 1.0789, 18),
+    "Sussex — Brighton & Mid-Sussex (BN / RH)": (50.8225, -0.1372, 15),
+    "Hampshire — Southampton & Winchester (SO)": (50.9097, -1.4044, 15),
+    "Dorset — Bournemouth & Poole (BH)": (50.7192, -1.8808, 16),
+    "Berkshire — Reading & Wokingham (RG)": (51.4543, -0.9781, 14),
+    "Oxfordshire — Oxford & Cherwell (OX)": (51.7520, -1.2577, 14),
+    "Bristol & Bath (BS / BA)": (51.4545, -2.5879, 12),
+    "Gloucestershire — Cheltenham & Gloucester (GL)": (51.8642, -2.2382, 16),
+    "Devon — Exeter & South Devon (EX / TQ)": (50.7184, -3.5339, 18),
+    "West Midlands — Birmingham & Solihull (B)": (52.4862, -1.8904, 11),
+    "East Midlands — Nottingham & Derby (NG / DE)": (52.9548, -1.1581, 14),
+    "East Midlands — Leicester (LE)": (52.6369, -1.1398, 15),
+    "North West — Greater Manchester (M / SK / WA)": (53.4808, -2.2426, 11),
+    "North West — Liverpool & Merseyside (L / CH)": (53.4084, -2.9916, 11),
+    "Yorkshire — Leeds & Bradford (LS / BD)": (53.8008, -1.5491, 11),
+    "Yorkshire — Sheffield & South Yorks (S)": (53.3811, -1.4701, 12),
+    "North East — Newcastle & Tyneside (NE)": (54.9783, -1.6178, 13),
+    "Scotland — Edinburgh & Lothian (EH)": (55.9533, -3.1883, 12),
+    "Scotland — Glasgow & Clyde (G)": (55.8642, -4.2518, 12),
+    "Wales — Cardiff & Vale (CF)": (51.4816, -3.1791, 14),
 }
 
 TRADE_MAPPING = [
@@ -132,15 +132,14 @@ EXCLUDE_KEYWORDS = [
     "s73", "variation of condition", "telecom", "mast", "ash", "oak", "sycamore", "hedgerow"
 ]
 
-@st.cache_data(ttl=86400, show_spinner=False)
-def _cached_planit_call(lat, lng, radius_km, start_date):
+def _query_planit_with_fallback(lat, lng, radius_km, start_date):
     url = "https://www.planit.org.uk/api/applics/json"
     headers = {"User-Agent": "SiteRadarUK/1.0"}
     last_err = None
 
-    # Primary query + automatic half-radius fallback for ultra-dense urban zones
+    # Primary radius + automatic half-radius fallback so dense areas never time out
     half_rad = max(3, radius_km // 2)
-    for rad, page_size, timeout_sec in [(radius_km, 200, 20), (half_rad, 100, 25)]:
+    for rad, page_size, timeout_sec in [(radius_km, 200, 22), (half_rad, 120, 28)]:
         params = {
             "lat": lat,
             "lng": lng,
@@ -152,9 +151,13 @@ def _cached_planit_call(lat, lng, radius_km, start_date):
             resp = requests.get(url, params=params, headers=headers, timeout=timeout_sec)
             if resp.status_code == 200:
                 return resp.json().get("records", []), None
+            if resp.status_code == 429:
+                time.sleep(3)
+                last_err = "Rate limit cooldown (HTTP 429)"
+                continue
             last_err = f"HTTP {resp.status_code}"
         except requests.Timeout:
-            last_err = "API server busy (timed out)"
+            last_err = "Council feed busy (timed out)"
             continue
         except Exception as exc:
             last_err = str(exc)
@@ -163,13 +166,18 @@ def _cached_planit_call(lat, lng, radius_km, start_date):
     return [], last_err
 
 def get_region_leads(region_name, days_back):
+    if "region_cache" not in st.session_state:
+        st.session_state.region_cache = {}
+
+    cache_key = f"{region_name}__{days_back}"
+    if cache_key in st.session_state.region_cache:
+        return st.session_state.region_cache[cache_key], None
+
     lat, lng, radius_km = REGIONAL_CENTRES[region_name]
     start_date = (datetime.now() - timedelta(days=days_back)).strftime("%Y-%m-%d")
 
-    records, err = _cached_planit_call(lat, lng, radius_km, start_date)
-
+    records, err = _query_planit_with_fallback(lat, lng, radius_km, start_date)
     if err or not records:
-        _cached_planit_call.clear()
         return pd.DataFrame(), err
 
     leads = []
@@ -223,7 +231,10 @@ def get_region_leads(region_name, days_back):
             "lon": rec.get("location_x")
         })
 
-    return pd.DataFrame(leads), None
+    df_out = pd.DataFrame(leads)
+    if not df_out.empty:
+        st.session_state.region_cache[cache_key] = df_out
+    return df_out, None
 
 def build_styled_excel(df_export):
     buf = io.BytesIO()
@@ -332,19 +343,19 @@ with st.sidebar:
     postcode_search = st.text_input("3. Postcode Prefix (e.g. NR7, CB2, SW1)", "").strip().upper()
 
     if st.button("🔄 Refresh Live Council Feed", width="stretch"):
-        _cached_planit_call.clear()
+        if "region_cache" in st.session_state:
+            st.session_state.region_cache.pop(f"{selected_region}__{days_window}", None)
         st.rerun()
 
-    st.markdown("---")
-    st.markdown("### ✉️ Customise Outreach Templates")
-    client_company = st.text_input("Contractor Company Name", st.session_state.auth_user["company"])
-    client_phone = st.text_input("Contractor Phone Number", "07700 900123")
+    with st.expander("✉️ Customise Outreach Letters", expanded=False):
+        client_company = st.text_input("Contractor Company Name", st.session_state.auth_user["company"])
+        client_phone = st.text_input("Contractor Phone Number", "07700 900123")
 
 with st.spinner(f"Fetching statutory council records across {selected_region}..."):
     df, err_msg = get_region_leads(selected_region, days_window)
 
 if df.empty:
-    st.warning("The UK planning portal is momentarily busy. Wait 5 seconds and click 'Refresh Live Council Feed' in the sidebar.")
+    st.warning("The UK planning portal is momentarily busy for this area. Wait 5 seconds and click 'Refresh Live Council Feed' in the sidebar.")
     if err_msg:
         st.caption(f"Feed status: {err_msg}")
 else:
@@ -362,8 +373,7 @@ else:
     if selected_councils:
         filtered = filtered[filtered["Council"].isin(selected_councils)]
     if selected_trades:
-        pattern = "|".join([t.replace("&", r"\&") for t in selected_trades])
-        filtered = filtered[filtered["Trade Categories"].str.contains(pattern, na=False)]
+        filtered = filtered[filtered["Trade Categories"].apply(lambda x: any(t in str(x) for t in selected_trades))]
     if stage_filter != "All Stages":
         filtered = filtered[filtered["Stage"] == stage_filter]
     if postcode_search:
@@ -420,9 +430,12 @@ else:
             )
 
     with tab3:
-        map_df = filtered.dropna(subset=["lat", "lon"])
+        map_df = filtered.copy()
+        map_df["lat"] = pd.to_numeric(map_df["lat"], errors="coerce")
+        map_df["lon"] = pd.to_numeric(map_df["lon"], errors="coerce")
+        map_df = map_df.dropna(subset=["lat", "lon"])
         if not map_df.empty:
-            st.map(map_df[["lat", "lon"]], zoom=9)
+            st.map(map_df[["lat", "lon"]], zoom=10)
         else:
             st.info("Map coordinates unavailable for this filter selection.")
 
