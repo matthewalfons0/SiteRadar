@@ -1,0 +1,35 @@
+name: Nightly UK Planning Feed Sync
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-leads:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install requests pandas
+
+      - name: Run UK planning indexer
+        run: python build_db.py
+
+      - name: Commit updated dataset
+        run: |
+          git config user.name "SiteRadar Bot"
+          git config user.email "bot@siteradar.uk"
+          git add uk_leads.csv.gz
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Auto-sync UK planning leads" && git push)
+          
