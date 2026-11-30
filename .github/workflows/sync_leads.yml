@@ -24,7 +24,7 @@ jobs:
         run: pip install requests pandas
 
       - name: Run UK planning indexer
-        run: python build_db.py
+        run: python .github/workflows/build_db.py
 
       - name: Commit updated dataset
         run: |
@@ -32,4 +32,3 @@ jobs:
           git config user.email "bot@siteradar.uk"
           git add uk_leads.csv.gz
           git diff --quiet && git diff --staged --quiet || (git commit -m "Auto-sync UK planning leads" && git push)
-          
