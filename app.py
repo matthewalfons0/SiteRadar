@@ -21,7 +21,7 @@ st.markdown("""
 <style>
     #MainMenu {visibility: hidden;}
     footer {visibility: hidden;}
-    header {visibility: hidden;}
+    [data-testid="stToolbar"] {visibility: hidden;}
     .block-container {padding-top: 1.3rem; padding-bottom: 2.5rem; max-width: 1440px;}
     .hero-card {
         background: linear-gradient(125deg, #0F172A 0%, #1E293B 55%, #1D4ED8 100%);
@@ -311,24 +311,24 @@ with st.sidebar:
         st.stop()
 
     st.markdown("---")
-    st.markdown("### 📍 Territory & Search Controls")
-    locked_reg = st.session_state.auth_user["locked_region"]
-    if locked_reg:
-        selected_region = st.selectbox("1. Locked Territory", [locked_reg], disabled=True)
-    else:
-        selected_region = st.selectbox("1. UK County / Region (33 Available)", list(REGIONAL_CENTRES.keys()), index=0)
-
-    days_window = st.slider("2. Lookback Window (Days)", min_value=3, max_value=21, value=21)
-    postcode_search = st.text_input("3. Postcode Prefix (e.g. NR7, CB2, SW1)", "").strip().upper()
+    st.markdown("### 📍 Search Controls")
+    days_window = st.slider("Lookback Window (Days)", min_value=3, max_value=21, value=21)
+    postcode_search = st.text_input("Postcode Prefix (e.g. NR7, OX1, B1)", "").strip().upper()
 
     with st.expander("✉️ Customise Outreach Letters", expanded=False):
         client_company = st.text_input("Contractor Company Name", st.session_state.auth_user["company"])
         client_phone = st.text_input("Contractor Phone Number", "07700 900123")
 
+locked_reg = st.session_state.auth_user["locked_region"]
+if locked_reg:
+    selected_region = st.selectbox("📍 Active Territory (Locked)", [locked_reg], disabled=True)
+else:
+    selected_region = st.selectbox("📍 Select UK Territory (33 Regions Available)", list(REGIONAL_CENTRES.keys()), index=0)
+
 df = get_region_leads(selected_region, days_window)
 
 if df.empty:
-    st.info("No matching projects found for this exact filter. Expand the Lookback Window slider in the sidebar.")
+    st.info("No matching projects found for this territory yet. Try switching to Suffolk & Ipswich, Oxfordshire, Birmingham, or Leeds in the dropdown above.")
 else:
     f1, f2, f3 = st.columns([1.2, 1.8, 1])
     with f1:
