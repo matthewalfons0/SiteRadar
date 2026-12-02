@@ -121,16 +121,16 @@ REGIONAL_CENTRES = {
 }
 
 TRADE_MAPPING = [
-    ("New Builds & Self-Builds", ["new dwelling", "erection of dwelling", "demolition and erection", "self build", "replacement dwelling"], 220000, "Phase 1: Groundworks & Main Build"),
-    ("Extensions & Structural Builders", ["rear extension", "side extension", "two storey", "two-storey", "single storey", "single-storey", "wrap around", "ground floor extension", "first floor extension", "extension"], 55000, "Phase 1: Immediate Tender"),
-    ("Loft Conversions & Roofing", ["loft conversion", "dormer", "hip to gable", "mansard", "roof extension", "re-roofing", "roof alterations", "pitched roof"], 48000, "Phase 1–2: Structural & Roof"),
-    ("Glazing, Orangeries & Bi-Folds", ["bi-fold", "sliding doors", "orangery", "conservatory", "glazed", "sunroom", "fenestration", "roof lantern", "windows"], 28000, "Phase 2: First-Fix Watertight"),
-    ("Kitchens & Interior Remodelling", ["remodelling", "internal and external alterations", "internal alterations", "open plan", "annexe", "alterations"], 32000, "Phase 3: Second-Fix Fit-Out"),
-    ("Garage Conversions & Porches", ["garage conversion", "porch", "carport", "garage"], 22000, "Phase 1: Immediate Tender"),
-    ("Garden Rooms & Outbuildings", ["outbuilding", "garden room", "summerhouse", "home office", "gym", "studio", "shed"], 24000, "Phase 1: Standalone Build"),
-    ("Landscaping, Driveways & Pools", ["swimming pool", "retaining wall", "driveway", "dropped kerb", "patio", "landscaping", "access"], 18000, "Phase 3: External Completion"),
-    ("Solar, Heat Pumps & Eco-Retrofit", ["solar", "photovoltaic", "air source heat pump", "ground source", "battery storage", "ev charger"], 14000, "Phase 2–3: M&E Installation"),
-    ("Commercial & Change of Use", ["change of use", "shopfront", "office", "warehouse", "industrial", "commercial"], 65000, "Commercial Tender"),
+    ("New Builds & Self-Builds", ["new dwelling", "erection of dwelling", "demolition and erection", "self build", "replacement dwelling"], 210000, "Phase 1: Groundworks & Main Build"),
+    ("Extensions & Structural Builders", ["rear extension", "side extension", "two storey", "two-storey", "single storey", "single-storey", "wrap around", "ground floor extension", "first floor extension", "extension"], 50000, "Phase 1: Immediate Tender"),
+    ("Loft Conversions & Roofing", ["loft conversion", "dormer", "hip to gable", "mansard", "roof extension", "re-roofing", "roof alterations", "pitched roof"], 42000, "Phase 1–2: Structural & Roof"),
+    ("Glazing, Orangeries & Bi-Folds", ["bi-fold", "sliding doors", "orangery", "conservatory", "glazed", "sunroom", "fenestration", "roof lantern", "windows"], 18000, "Phase 2: First-Fix Watertight"),
+    ("Kitchens & Interior Remodelling", ["remodelling", "internal and external alterations", "internal alterations", "open plan", "annexe", "alterations"], 25000, "Phase 3: Second-Fix Fit-Out"),
+    ("Garage Conversions & Porches", ["garage conversion", "porch", "carport", "garage"], 16000, "Phase 1: Immediate Tender"),
+    ("Garden Rooms & Outbuildings", ["outbuilding", "garden room", "summerhouse", "home office", "gym", "studio", "shed"], 20000, "Phase 1: Standalone Build"),
+    ("Landscaping, Driveways & Pools", ["swimming pool", "retaining wall", "driveway", "dropped kerb", "patio", "landscaping", "access"], 12000, "Phase 3: External Completion"),
+    ("Solar, Heat Pumps & Eco-Retrofit", ["solar", "photovoltaic", "air source heat pump", "ground source", "battery storage", "ev charger"], 8500, "Phase 2–3: M&E Installation"),
+    ("Commercial & Change of Use", ["change of use", "shopfront", "office", "warehouse", "industrial", "commercial"], 55000, "Commercial Tender"),
 ]
 
 EXCLUDE_KEYWORDS = [
@@ -139,11 +139,23 @@ EXCLUDE_KEYWORDS = [
     "s73", "variation of condition", "prior approval", "telecom", "mast", "ash", "oak", "sycamore", "hedgerow"
 ]
 
+
+def estimate_guide_value(matched_vals: list[int]) -> int:
+    """Calculates a realistic guide value using primary scope plus 25% of secondary trade scopes."""
+    if not matched_vals:
+        return 0
+    ordered = sorted(matched_vals, reverse=True)
+    primary = ordered[0]
+    secondary_uplift = int(round(sum(ordered[1:]) * 0.25))
+    return primary + secondary_uplift
+
+
 @st.cache_data(ttl=86400)
 def load_indexed_database():
     if os.path.exists("uk_leads.csv.gz"):
         return pd.read_csv("uk_leads.csv.gz", compression="gzip")
     return pd.DataFrame()
+
 
 def try_live_merge(region_name, days_back):
     lat, lng, radius_km = REGIONAL_CENTRES[region_name]
@@ -171,14 +183,16 @@ def try_live_merge(region_name, days_back):
         dl = desc.lower()
         if not desc or any(bad in dl for bad in EXCLUDE_KEYWORDS):
             continue
-        trades, est_val, phase = [], 0, "Phase 1: Immediate Tender"
+        trades, matched_vals, top_val, phase = [], [], 0, "Phase 1: Immediate Tender"
         for t_lbl, kws, b_val, ph in TRADE_MAPPING:
             if any(kw in dl for kw in kws):
                 trades.append(t_lbl)
-                if b_val >= est_val:
-                    est_val, phase = b_val, ph
+                matched_vals.append(b_val)
+                if b_val >= top_val:
+                    top_val, phase = b_val, ph
         if not trades:
             continue
+        est_val = estimate_guide_value(matched_vals)
         other = rec.get("other_fields") or {}
         agent = next((str(other[k]).strip() for k in ["agent_company", "agent_name", "applicant_name"]
                       if other.get(k) and "see source" not in str(other[k]).lower()), "Homeowner Direct")
@@ -192,7 +206,7 @@ def try_live_merge(region_name, days_back):
             "Supply Timing": phase,
             "Filed Date": str(rec.get("start_date") or ""),
             "Trade Categories": ", ".join(trades),
-            "Est. Value (£)": est_val,
+            "Est. Guide Value (£)": est_val,
             "Site Address": addr,
             "Postcode": str(rec.get("postcode") or ""),
             "Architect / Agent": agent,
@@ -204,9 +218,13 @@ def try_live_merge(region_name, days_back):
         })
     return pd.DataFrame(leads)
 
+
 def get_region_leads(region_name, days_back):
     base_df = load_indexed_database()
     reg_df = base_df[base_df["Region"] == region_name].copy() if not base_df.empty else pd.DataFrame()
+
+    if not reg_df.empty and "Est. Value (£)" in reg_df.columns and "Est. Guide Value (£)" not in reg_df.columns:
+        reg_df = reg_df.rename(columns={"Est. Value (£)": "Est. Guide Value (£)"})
 
     live_df = try_live_merge(region_name, days_back)
     if not live_df.empty:
@@ -222,6 +240,7 @@ def get_region_leads(region_name, days_back):
             combined = recent
 
     return combined.drop(columns=["Region"], errors="ignore")
+
 
 def build_styled_excel(df_export):
     buf = io.BytesIO()
@@ -253,7 +272,7 @@ def build_styled_excel(df_export):
         "Supply Timing": 26,
         "Filed Date": 13,
         "Trade Categories": 30,
-        "Est. Value (£)": 15,
+        "Est. Guide Value (£)": 18,
         "Site Address": 36,
         "Postcode": 12,
         "Architect / Agent": 26,
@@ -283,7 +302,7 @@ def build_styled_excel(df_export):
             if r % 2 == 0:
                 cell.fill = zebra_fill
 
-            if col_name == "Est. Value (£)":
+            if col_name == "Est. Guide Value (£)":
                 cell.number_format = "£#,##0"
                 cell.alignment = Alignment(horizontal="right", vertical="center")
             elif col_name == "Description":
@@ -311,6 +330,7 @@ def build_styled_excel(df_export):
     wb.save(out)
     out.seek(0)
     return out
+
 
 def generate_docx_pack(df_export, sender_company, sender_phone):
     doc = Document()
@@ -346,6 +366,7 @@ def generate_docx_pack(df_export, sender_company, sender_phone):
     buf.seek(0)
     return buf
 
+
 with st.sidebar:
     st.markdown(f"**License:** `{active_label}`")
     st.markdown("---")
@@ -360,6 +381,7 @@ with st.sidebar:
 selected_region = st.selectbox("📍 Select UK Territory (33 Regions Available)", list(REGIONAL_CENTRES.keys()), index=0)
 
 df = get_region_leads(selected_region, days_window)
+value_col = "Est. Guide Value (£)" if "Est. Guide Value (£)" in df.columns else "Est. Value (£)"
 
 if df.empty:
     st.info("No matching projects found for this territory yet. Try switching to Suffolk & Ipswich, Oxfordshire, Birmingham, or Leeds in the dropdown above.")
@@ -386,7 +408,7 @@ else:
 
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("Verified Construction Leads", f"{len(filtered):,}")
-    m2.metric("Est. Territory Pipeline", f"£{filtered['Est. Value (£)'].sum():,.0f}")
+    m2.metric("Est. Territory Guide Pipeline", f"£{filtered[value_col].sum():,.0f}")
     m3.metric("Local Councils Covered", f"{filtered['Council'].nunique()}")
     m4.metric("Named Architects / Agents", f"{(filtered['Architect / Agent'] != 'Homeowner Direct').sum()}")
 
@@ -404,7 +426,7 @@ else:
             width="stretch",
             hide_index=True,
             column_config={
-                "Est. Value (£)": st.column_config.NumberColumn(format="£%d"),
+                value_col: st.column_config.NumberColumn(format="£%d"),
                 "Inspect Site": st.column_config.LinkColumn("Street View", display_text="📍 Inspect Site"),
                 "Portal Link": st.column_config.LinkColumn("Council File", display_text="📄 View Plans")
             }
@@ -421,7 +443,7 @@ else:
                 arch_df.groupby("Architect / Agent", as_index=False)
                 .agg(
                     Active_Applications=("Reference", "count"),
-                    Total_Pipeline_Value=("Est. Value (£)", "sum"),
+                    Total_Pipeline_Value=(value_col, "sum"),
                     Councils_Active=("Council", lambda x: ", ".join(sorted(set(x)))),
                     Project_Types=("Trade Categories", lambda x: ", ".join(sorted(set(x))))
                 )
@@ -431,7 +453,7 @@ else:
                 leaderboard,
                 width="stretch",
                 hide_index=True,
-                column_config={"Total_Pipeline_Value": st.column_config.NumberColumn("Total Pipeline (£)", format="£%d")}
+                column_config={"Total_Pipeline_Value": st.column_config.NumberColumn("Total Guide Pipeline (£)", format="£%d")}
             )
 
     with tab3:
