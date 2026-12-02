@@ -2,27 +2,25 @@ name: Keep SiteRadar Awake
 
 on:
   schedule:
-    # Runs every 6 hours (well inside Streamlit's 12-hour sleep window)
     - cron: "0 */6 * * *"
-  workflow_dispatch: # Lets you click "Run workflow" manually anytime
+  workflow_dispatch:
 
 jobs:
   keep-awake:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.11"
 
-      - name: Install Chrome and Selenium
+      - name: Install Playwright & Chromium
         run: |
-          sudo apt-get update
-          sudo apt-get install -y google-chrome-stable
-          pip install selenium webdriver-manager
+          pip install playwright
+          playwright install chromium --with-deps
 
       - name: Ping and wake SiteRadar
         run: python keep_awake.py
