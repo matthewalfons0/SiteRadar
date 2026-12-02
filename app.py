@@ -123,7 +123,7 @@ REGIONAL_CENTRES = {
 TRADE_MAPPING = [
     ("New Builds & Self-Builds", ["new dwelling", "erection of dwelling", "demolition and erection", "self build", "replacement dwelling"], 210000, "Phase 1: Groundworks & Main Build"),
     ("Extensions & Structural Builders", ["rear extension", "side extension", "two storey", "two-storey", "single storey", "single-storey", "wrap around", "ground floor extension", "first floor extension", "extension"], 50000, "Phase 1: Immediate Tender"),
-    ("Loft Conversions & Roofing", ["loft conversion", "dormer", "hip to gable", "mansard", "roof extension", "re-roofing", "roof alterations", "pitched roof"], 42000, "Phase 1–2: Structural & Roof"),
+    ("Loft Conversions & Roofing", ["loft conversion", "dormer", "hip to gable", "mansard", "roof extension", "re-roofing", "roof alterations"], 42000, "Phase 1–2: Structural & Roof"),
     ("Glazing, Orangeries & Bi-Folds", ["bi-fold", "sliding doors", "orangery", "conservatory", "glazed", "sunroom", "fenestration", "roof lantern", "windows"], 18000, "Phase 2: First-Fix Watertight"),
     ("Kitchens & Interior Remodelling", ["remodelling", "internal and external alterations", "internal alterations", "open plan", "annexe", "alterations"], 25000, "Phase 3: Second-Fix Fit-Out"),
     ("Garage Conversions & Porches", ["garage conversion", "porch", "carport", "garage"], 16000, "Phase 1: Immediate Tender"),
@@ -148,6 +148,33 @@ def estimate_guide_value(matched_vals: list[int]) -> int:
     primary = ordered[0]
     secondary_uplift = int(round(sum(ordered[1:]) * 0.25))
     return primary + secondary_uplift
+
+
+def _rescore_cached_df(df_in: pd.DataFrame) -> pd.DataFrame:
+    """Re-applies current trade matching, noise filters, and guide valuation to cached rows."""
+    if df_in.empty or "Description" not in df_in.columns:
+        return df_in
+    keep_rows = []
+    for _, row in df_in.iterrows():
+        desc = str(row.get("Description") or "")
+        dl = desc.lower()
+        if not desc or any(bad in dl for bad in EXCLUDE_KEYWORDS):
+            continue
+        trades, matched_vals, top_val, phase = [], [], 0, "Phase 1: Immediate Tender"
+        for t_lbl, kws, b_val, ph in TRADE_MAPPING:
+            if any(kw in dl for kw in kws):
+                trades.append(t_lbl)
+                matched_vals.append(b_val)
+                if b_val >= top_val:
+                    top_val, phase = b_val, ph
+        if not trades:
+            continue
+        updated = row.copy()
+        updated["Trade Categories"] = ", ".join(trades)
+        updated["Est. Guide Value (£)"] = estimate_guide_value(matched_vals)
+        updated["Supply Timing"] = phase
+        keep_rows.append(updated)
+    return pd.DataFrame(keep_rows)
 
 
 @st.cache_data(ttl=86400)
@@ -222,9 +249,7 @@ def try_live_merge(region_name, days_back):
 def get_region_leads(region_name, days_back):
     base_df = load_indexed_database()
     reg_df = base_df[base_df["Region"] == region_name].copy() if not base_df.empty else pd.DataFrame()
-
-    if not reg_df.empty and "Est. Value (£)" in reg_df.columns and "Est. Guide Value (£)" not in reg_df.columns:
-        reg_df = reg_df.rename(columns={"Est. Value (£)": "Est. Guide Value (£)"})
+    reg_df = _rescore_cached_df(reg_df)
 
     live_df = try_live_merge(region_name, days_back)
     if not live_df.empty:
