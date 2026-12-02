@@ -28,10 +28,19 @@ def _get_payment_link() -> str:
 def _configure_stripe() -> bool:
     """Sets stripe.api_key if a valid live/secret key is configured."""
     api_key = _get_secret("STRIPE_API_KEY", "")
-    if not api_key or "your_actual" in api_key or "placeholder" in api_key.lower():
+    if not api_key or "your_actual" in api_key or "placeholder" in api_key.lower() or "PASTE_YOUR" in api_key:
         return False
     stripe.api_key = api_key
     return True
+
+
+def _field(obj, name: str, default=None):
+    """Safely reads an attribute or dictionary key across both old and new stripe-python SDKs."""
+    if obj is None:
+        return default
+    if isinstance(obj, dict):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
 
 
 def _verify_checkout_session(session_id: str) -> str | None:
@@ -40,13 +49,13 @@ def _verify_checkout_session(session_id: str) -> str | None:
         return None
     try:
         session = stripe.checkout.Session.retrieve(session_id)
-        payment_ok = session.get("payment_status") in ("paid", "no_payment_required")
-        status_ok = session.get("status") in ("complete", "open")
+        payment_ok = _field(session, "payment_status") in ("paid", "no_payment_required")
+        status_ok = _field(session, "status") in ("complete", "open")
         if not (payment_ok and status_ok):
             return None
 
-        details = session.get("customer_details") or {}
-        email = (details.get("email") or session.get("customer_email") or "").strip().lower()
+        details = _field(session, "customer_details")
+        email = (_field(details, "email") or _field(session, "customer_email") or "").strip().lower()
         return email or "subscriber@siteradar.uk"
     except Exception:
         return None
@@ -63,23 +72,26 @@ def _has_active_subscription(email: str) -> tuple[bool, str]:
 
     try:
         customers = stripe.Customer.list(email=clean_email, limit=10)
-        customer_list = getattr(customers, "data", []) or []
+        customer_list = _field(customers, "data", []) or []
 
         for cust in customer_list:
-            subs = stripe.Subscription.list(customer=cust.id, status="all", limit=20)
-            for sub in getattr(subs, "data", []) or []:
-                if sub.get("status") in ("active", "trialing"):
+            cust_id = _field(cust, "id")
+            if not cust_id:
+                continue
+            subs = stripe.Subscription.list(customer=cust_id, status="all", limit=20)
+            for sub in _field(subs, "data", []) or []:
+                if _field(sub, "status") in ("active", "trialing"):
                     return True, ""
 
         # Fallback: check active/trialing subscriptions directly if customer object wasn't matched
         for status_name in ("active", "trialing"):
             direct_subs = stripe.Subscription.list(status=status_name, limit=50)
-            for sub in getattr(direct_subs, "data", []) or []:
-                sub_cust = sub.get("customer")
+            for sub in _field(direct_subs, "data", []) or []:
+                sub_cust = _field(sub, "customer")
                 if isinstance(sub_cust, str):
                     try:
                         c_obj = stripe.Customer.retrieve(sub_cust)
-                        if (c_obj.get("email") or "").strip().lower() == clean_email:
+                        if (_field(c_obj, "email") or "").strip().lower() == clean_email:
                             return True, ""
                     except Exception:
                         pass
