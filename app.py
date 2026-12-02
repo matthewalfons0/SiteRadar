@@ -135,8 +135,8 @@ TRADE_MAPPING = [
 
 EXCLUDE_KEYWORDS = [
     "tree", "felling", "crown", "advertisement", "signage", "discharge of condition",
-    "non-material amendment", "non material amendment", "certificate of lawfulness",
-    "s73", "variation of condition", "telecom", "mast", "ash", "oak", "sycamore", "hedgerow"
+    "non-material amendment", "non material amendment", "amendment to", "certificate of lawfulness",
+    "s73", "variation of condition", "prior approval", "telecom", "mast", "ash", "oak", "sycamore", "hedgerow"
 ]
 
 @st.cache_data(ttl=86400)
@@ -225,17 +225,20 @@ def get_region_leads(region_name, days_back):
 
 def build_styled_excel(df_export):
     buf = io.BytesIO()
-    clean_df = df_export.drop(columns=["lat", "lon"], errors="ignore")
+    clean_df = df_export.drop(columns=["lat", "lon"], errors="ignore").copy()
     clean_df.to_excel(buf, index=False)
     buf.seek(0)
 
     wb = load_workbook(buf)
     ws = wb.active
     ws.title = "SiteRadar Leads"
+    ws.views.sheetView[0].showGridLines = True
 
     header_fill = PatternFill(start_color="0F172A", end_color="0F172A", fill_type="solid")
-    header_font = Font(color="FFFFFF", bold=True, size=11)
-    zebra_fill = PatternFill(start_color="F1F5F9", end_color="F1F5F9", fill_type="solid")
+    header_font = Font(name="Calibri", color="FFFFFF", bold=True, size=11)
+    zebra_fill = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
+    link_font = Font(name="Calibri", color="1D4ED8", underline="single", size=10)
+    body_font = Font(name="Calibri", color="0F172A", size=10)
     thin_border = Border(
         left=Side(style="thin", color="CBD5E1"),
         right=Side(style="thin", color="CBD5E1"),
@@ -243,20 +246,66 @@ def build_styled_excel(df_export):
         bottom=Side(style="thin", color="CBD5E1")
     )
 
-    ws.row_dimensions[1].height = 28
-    for cell in ws[1]:
+    col_widths = {
+        "Council": 18,
+        "Reference": 18,
+        "Stage": 25,
+        "Supply Timing": 26,
+        "Filed Date": 13,
+        "Trade Categories": 30,
+        "Est. Value (£)": 15,
+        "Site Address": 36,
+        "Postcode": 12,
+        "Architect / Agent": 26,
+        "Description": 55,
+        "Inspect Site": 16,
+        "Portal Link": 16,
+    }
+
+    headers = [ws.cell(row=1, column=c).value for c in range(1, ws.max_column + 1)]
+    ws.freeze_panes = "A2"
+    ws.row_dimensions[1].height = 30
+
+    for c_idx, col_name in enumerate(headers, start=1):
+        cell = ws.cell(row=1, column=c_idx)
         cell.fill = header_fill
         cell.font = header_font
         cell.alignment = Alignment(horizontal="left", vertical="center")
+        col_letter = cell.column_letter
+        ws.column_dimensions[col_letter].width = col_widths.get(col_name, 18)
 
     for r in range(2, ws.max_row + 1):
-        ws.row_dimensions[r].height = 24
-        for c in range(1, ws.max_column + 1):
-            cell = ws.cell(row=r, column=c)
+        desc_text = ""
+        for c_idx, col_name in enumerate(headers, start=1):
+            cell = ws.cell(row=r, column=c_idx)
             cell.border = thin_border
-            cell.alignment = Alignment(vertical="center", wrap_text=(c == 11))
+            cell.font = body_font
             if r % 2 == 0:
                 cell.fill = zebra_fill
+
+            if col_name == "Est. Value (£)":
+                cell.number_format = "£#,##0"
+                cell.alignment = Alignment(horizontal="right", vertical="center")
+            elif col_name == "Description":
+                desc_text = str(cell.value or "")
+                cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+            elif col_name in ("Site Address", "Trade Categories"):
+                cell.alignment = Alignment(horizontal="left", vertical="center", wrap_text=True)
+            elif col_name == "Inspect Site" and cell.value:
+                cell.hyperlink = str(cell.value)
+                cell.value = "View Map"
+                cell.font = link_font
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+            elif col_name == "Portal Link" and cell.value:
+                cell.hyperlink = str(cell.value)
+                cell.value = "Council File"
+                cell.font = link_font
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+            else:
+                cell.alignment = Alignment(horizontal="left", vertical="center")
+
+        est_lines = max(1, (len(desc_text) // 50) + 1)
+        ws.row_dimensions[r].height = max(26, est_lines * 16 + 8)
 
     out = io.BytesIO()
     wb.save(out)
