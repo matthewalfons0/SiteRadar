@@ -9,6 +9,7 @@ from openpyxl import load_workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from docx import Document
 from docx.shared import Pt
+from paywall import require_subscription
 
 st.set_page_config(
     page_title="SiteRadar UK | Construction & Planning Intelligence",
@@ -70,11 +71,18 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-VALID_CLIENT_KEYS = {
-    "DEMO-UK-2026": {"company": "Demo Partner (All UK Access)", "locked_region": None},
-    "APEX-NR-01": {"company": "Apex Bespoke Builds Ltd", "locked_region": "Norfolk & Norwich (NR)"},
-    "CAMB-LOFT-02": {"company": "Cambridge Loft & Extension Co", "locked_region": "Cambridgeshire & Peterborough (CB / PE)"},
-}
+st.markdown("""
+<div class="hero-card">
+    <div class="hero-badge">Enterprise Construction Intelligence &bull; 33 UK Territories</div>
+    <div class="hero-title">🏗️ SiteRadar UK — Live Planning & Tender Portal</div>
+    <div class="hero-sub">Instant Statutory Council Feeds, Architect Leaderboard &amp; Automated Homeowner Mail-Merge</div>
+</div>
+""", unsafe_allow_html=True)
+
+# Paywall gate: stops execution here unless visitor has an active Stripe subscription or valid Admin login
+subscriber_email = require_subscription()
+is_admin = bool(st.session_state.get("is_admin", False))
+active_label = f"Admin Console ({subscriber_email})" if is_admin else f"SiteRadar Pro ({subscriber_email})"
 
 REGIONAL_CENTRES = {
     "Norfolk & Norwich (NR)": (52.6309, 1.2974, 25),
@@ -289,41 +297,18 @@ def generate_docx_pack(df_export, sender_company, sender_phone):
     buf.seek(0)
     return buf
 
-if "auth_user" not in st.session_state:
-    st.session_state.auth_user = VALID_CLIENT_KEYS["DEMO-UK-2026"]
-
-st.markdown(f"""
-<div class="hero-card">
-    <div class="hero-badge">Enterprise Construction Intelligence &bull; 33 UK Territories</div>
-    <div class="hero-title">🏗️ SiteRadar UK — Live Planning & Tender Portal</div>
-    <div class="hero-sub">Active License: <strong>{st.session_state.auth_user['company']}</strong> &nbsp;|&nbsp; Instant Statutory Council Feeds, Architect Leaderboard & Automated Homeowner Mail-Merge</div>
-</div>
-""", unsafe_allow_html=True)
-
 with st.sidebar:
-    st.markdown("### 🔐 Client Portal Access")
-    access_code = st.text_input("Territory License Key", value="DEMO-UK-2026", type="password")
-    if access_code in VALID_CLIENT_KEYS:
-        st.session_state.auth_user = VALID_CLIENT_KEYS[access_code]
-        st.success(f"Verified: {st.session_state.auth_user['company']}")
-    else:
-        st.error("Invalid License Key")
-        st.stop()
-
+    st.markdown(f"**License:** `{active_label}`")
     st.markdown("---")
     st.markdown("### 📍 Search Controls")
     days_window = st.slider("Lookback Window (Days)", min_value=3, max_value=21, value=21)
     postcode_search = st.text_input("Postcode Prefix (e.g. NR7, OX1, B1)", "").strip().upper()
 
     with st.expander("✉️ Customise Outreach Letters", expanded=False):
-        client_company = st.text_input("Contractor Company Name", st.session_state.auth_user["company"])
+        client_company = st.text_input("Contractor Company Name", "Your Company Name Ltd")
         client_phone = st.text_input("Contractor Phone Number", "07700 900123")
 
-locked_reg = st.session_state.auth_user["locked_region"]
-if locked_reg:
-    selected_region = st.selectbox("📍 Active Territory (Locked)", [locked_reg], disabled=True)
-else:
-    selected_region = st.selectbox("📍 Select UK Territory (33 Regions Available)", list(REGIONAL_CENTRES.keys()), index=0)
+selected_region = st.selectbox("📍 Select UK Territory (33 Regions Available)", list(REGIONAL_CENTRES.keys()), index=0)
 
 df = get_region_leads(selected_region, days_window)
 
@@ -476,4 +461,3 @@ Best regards,
                 mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 width="stretch"
             )
-            
