@@ -1,57 +1,132 @@
 import hmac
-import streamlit as st
 import stripe
+import streamlit as st
 
 
-def _has_active_subscription(email: str) -> bool:
-    """Checks Stripe live API for an active or trialing subscription tied to email."""
-    email = email.strip().lower()
-    if not email or "@" not in email:
+DEFAULT_PAYMENT_LINK = "https://buy.stripe.com/14A00b9f5bQ37bj8n6djO00"
+
+
+def _get_secret(key: str, default: str = "") -> str:
+    """Safely fetches a string secret from st.secrets and strips accidental whitespace."""
+    try:
+        val = st.secrets.get(key, default)
+        if val is None:
+            return default
+        return str(val).strip()
+    except Exception:
+        return default
+
+
+def _get_payment_link() -> str:
+    """Returns a valid https:// Stripe payment link without whitespace or trailing newlines."""
+    link = _get_secret("STRIPE_PAYMENT_LINK", DEFAULT_PAYMENT_LINK)
+    if not link.startswith("http"):
+        return DEFAULT_PAYMENT_LINK
+    return link
+
+
+def _configure_stripe() -> bool:
+    """Sets stripe.api_key if a valid live/secret key is configured."""
+    api_key = _get_secret("STRIPE_API_KEY", "")
+    if not api_key or "your_actual" in api_key or "placeholder" in api_key.lower():
         return False
-
-    customers = stripe.Customer.list(email=email, limit=5)
-    for customer in customers.data:
-        subs = stripe.Subscription.list(customer=customer.id, status="all", limit=10)
-        for sub in subs.data:
-            if sub.status in ("active", "trialing"):
-                return True
-    return False
+    stripe.api_key = api_key
+    return True
 
 
 def _verify_checkout_session(session_id: str) -> str | None:
-    """Verifies a Stripe Checkout Session ID on redirect and returns customer email if paid."""
+    """Verifies a Stripe Checkout session ID and returns the customer email if valid."""
+    if not session_id or not _configure_stripe():
+        return None
     try:
         session = stripe.checkout.Session.retrieve(session_id)
-        if session.payment_status == "paid" and session.status == "complete":
-            details = session.get("customer_details") or {}
-            return details.get("email")
+        payment_ok = session.get("payment_status") in ("paid", "no_payment_required")
+        status_ok = session.get("status") in ("complete", "open")
+        if not (payment_ok and status_ok):
+            return None
+
+        details = session.get("customer_details") or {}
+        email = (details.get("email") or session.get("customer_email") or "").strip().lower()
+        return email or "subscriber@siteradar.uk"
     except Exception:
         return None
-    return None
+
+
+def _has_active_subscription(email: str) -> tuple[bool, str]:
+    """Checks Stripe Customers & Subscriptions for an active or trialing subscription."""
+    clean_email = (email or "").strip().lower()
+    if not clean_email:
+        return False, "Please enter an email address."
+
+    if not _configure_stripe():
+        return False, "Stripe API key is not configured in Streamlit Secrets."
+
+    try:
+        customers = stripe.Customer.list(email=clean_email, limit=10)
+        customer_list = getattr(customers, "data", []) or []
+
+        for cust in customer_list:
+            subs = stripe.Subscription.list(customer=cust.id, status="all", limit=20)
+            for sub in getattr(subs, "data", []) or []:
+                if sub.get("status") in ("active", "trialing"):
+                    return True, ""
+
+        # Fallback: check active/trialing subscriptions directly if customer object wasn't matched
+        for status_name in ("active", "trialing"):
+            direct_subs = stripe.Subscription.list(status=status_name, limit=50)
+            for sub in getattr(direct_subs, "data", []) or []:
+                sub_cust = sub.get("customer")
+                if isinstance(sub_cust, str):
+                    try:
+                        c_obj = stripe.Customer.retrieve(sub_cust)
+                        if (c_obj.get("email") or "").strip().lower() == clean_email:
+                            return True, ""
+                    except Exception:
+                        pass
+
+        return False, "No active or trialing SiteRadar Pro subscription was found for that email."
+    except Exception as exc:
+        return False, f"Could not verify subscription with Stripe: {exc}"
 
 
 def _is_valid_admin(email: str, password: str) -> bool:
-    """Constant-time check against admin credentials stored in Streamlit Secrets."""
-    admin_email = st.secrets.get("ADMIN_EMAIL", "").strip().lower()
-    admin_pass = st.secrets.get("ADMIN_PASSWORD", "")
-    if not admin_email or not admin_pass:
+    """Checks admin credentials using constant-time comparison."""
+    admin_email = _get_secret("ADMIN_EMAIL", "").lower()
+    admin_password = _get_secret("ADMIN_PASSWORD", "")
+    if not admin_email or not admin_password:
         return False
-    email_ok = hmac.compare_digest(email.strip().lower(), admin_email)
-    pass_ok = hmac.compare_digest(password, admin_pass)
-    return email_ok and pass_ok
+    email_match = hmac.compare_digest((email or "").strip().lower(), admin_email)
+    pass_match = hmac.compare_digest(password or "", admin_password)
+    return email_match and pass_match
+
+
+def _render_subscribe_cta(payment_url: str) -> None:
+    """Renders a top-level external link button so Stripe Checkout never loads inside an iframe."""
+    st.link_button(
+        "Subscribe Now — £49.99 / month",
+        url=payment_url,
+        type="primary",
+        use_container_width=True,
+    )
+    st.caption(f"Opens Stripe Checkout in a new tab (`{payment_url}`).")
 
 
 def require_subscription() -> str:
-    """Blocks access to everything below this call until a paid subscriber or admin is verified."""
-    stripe.api_key = st.secrets["STRIPE_API_KEY"]
-    payment_link = st.secrets["STRIPE_PAYMENT_LINK"]
-
+    """
+    Enforces subscription or admin access before rendering protected app content.
+    Returns the verified user's email when authorized, or calls st.stop() when locked.
+    """
     if "verified_user" not in st.session_state:
         st.session_state["verified_user"] = None
+    if "is_admin" not in st.session_state:
         st.session_state["is_admin"] = False
 
-    # 1. Auto-unlock immediately when redirected back from Stripe Checkout
+    # 1. Check Stripe Checkout redirect query param (?session_id=cs_live_...)
     session_id = st.query_params.get("session_id")
+    if isinstance(session_id, list):
+        session_id = session_id[0] if session_id else ""
+    session_id = (session_id or "").strip()
+
     if session_id and not st.session_state["verified_user"]:
         verified_email = _verify_checkout_session(session_id)
         if verified_email:
@@ -60,61 +135,54 @@ def require_subscription() -> str:
             st.query_params.clear()
             st.rerun()
 
-    # 2. If already verified in this browser session, allow full app access
+    # 2. If already verified in this session, show Sign Out in sidebar and allow access
     if st.session_state["verified_user"]:
         with st.sidebar:
-            badge = "Admin Access" if st.session_state["is_admin"] else "Active Pro Plan"
-            st.success(f"{badge}: {st.session_state['verified_user']}")
-            if st.button("Log out"):
+            if st.button("🔒 Lock / Sign Out", use_container_width=True):
                 st.session_state["verified_user"] = None
                 st.session_state["is_admin"] = False
                 st.rerun()
         return st.session_state["verified_user"]
 
-    # 3. Otherwise, show locked paywall + admin bypass and halt page execution
-    st.warning(
-        "🔒 **SiteRadar Pro Access Required** — Live UK planning tenders, architect leaderboards, "
-        "and one-click Excel/Word outreach packs are restricted to active subscribers."
+    # 3. Render Paywall Gate
+    payment_url = _get_payment_link()
+
+    st.markdown("### 🔐 SiteRadar Pro Access Required")
+    st.write(
+        "Subscribe for **£49.99/month** to unlock live UK planning leads across 33 territories, "
+        "the architect leaderboard, interactive maps, and automated Excel & Word outreach packs."
     )
 
-    col1, col2 = st.columns(2)
+    col_sub, col_login = st.columns([1, 1], gap="large")
 
-    with col1:
-        st.subheader("New Member — £49.99/mo")
-        st.write(
-            "Instant access to all 33 UK territories, live planning pipeline values, "
-            "branded Excel packs, and print-ready homeowner & architect letters."
-        )
-        st.link_button("Subscribe Now — £49.99/month", payment_link, type="primary")
-        st.caption("Cancel anytime • Support: siteradaruk@gmail.com")
+    with col_sub:
+        st.markdown("#### New Subscribers")
+        st.write("Start your monthly subscription via Stripe Checkout. After payment, return to this app and enter your checkout email to unlock.")
+        _render_subscribe_cta(payment_url)
 
-    with col2:
-        st.subheader("Member / Admin Login")
-        email_input = st.text_input(
-            "Billing or Admin Email", placeholder="name@company.co.uk"
-        )
-        admin_pass_input = st.text_input(
-            "Admin Password (leave blank for subscribers)", type="password"
-        )
+    with col_login:
+        st.markdown("#### Existing Subscriber or Admin Login")
+        with st.form("paywall_login_form", clear_on_submit=False):
+            email_input = st.text_input("Billing or Admin Email", placeholder="name@company.co.uk")
+            password_input = st.text_input("Admin Password (leave blank for subscribers)", type="password")
+            submitted = st.form_submit_button("Unlock Full Access", use_container_width=True)
 
-        if st.button("Unlock Full Access"):
-            if admin_pass_input:
-                if _is_valid_admin(email_input, admin_pass_input):
+        if submitted:
+            if password_input:
+                if _is_valid_admin(email_input, password_input):
                     st.session_state["verified_user"] = email_input.strip().lower()
                     st.session_state["is_admin"] = True
                     st.rerun()
                 else:
                     st.error("Invalid admin email or password.")
             else:
-                with st.spinner("Verifying active subscription with Stripe..."):
-                    if _has_active_subscription(email_input):
-                        st.session_state["verified_user"] = email_input.strip().lower()
-                        st.session_state["is_admin"] = False
-                        st.rerun()
-                    else:
-                        st.error(
-                            "No active subscription found for that email. "
-                            "Please subscribe on the left or check your Stripe billing email."
-                        )
+                ok, reason = _has_active_subscription(email_input)
+                if ok:
+                    st.session_state["verified_user"] = email_input.strip().lower()
+                    st.session_state["is_admin"] = False
+                    st.rerun()
+                else:
+                    st.warning(reason)
 
     st.stop()
+    return ""
