@@ -25,6 +25,14 @@ def _get_payment_link() -> str:
     return link
 
 
+def _get_portal_link() -> str:
+    """Returns the Stripe Customer Portal URL if configured in st.secrets."""
+    link = _get_secret("STRIPE_PORTAL_LINK", "")
+    if link.startswith("http"):
+        return link
+    return ""
+
+
 def _configure_stripe() -> bool:
     """Sets stripe.api_key if a valid live/secret key is configured."""
     api_key = _get_secret("STRIPE_API_KEY", "")
@@ -147,9 +155,16 @@ def require_subscription() -> str:
             st.query_params.clear()
             st.rerun()
 
-    # 2. If already verified in this session, show Sign Out in sidebar and allow access
+    # 2. If already verified in this session, show Manage/Cancel + Sign Out in sidebar
     if st.session_state["verified_user"]:
         with st.sidebar:
+            portal_url = _get_portal_link()
+            if portal_url:
+                st.link_button(
+                    "⚙️ Manage / Cancel Subscription",
+                    url=portal_url,
+                    use_container_width=True,
+                )
             if st.button("🔒 Lock / Sign Out", use_container_width=True):
                 st.session_state["verified_user"] = None
                 st.session_state["is_admin"] = False
@@ -169,7 +184,10 @@ def require_subscription() -> str:
 
     with col_sub:
         st.markdown("#### New Subscribers")
-        st.write("Start your monthly subscription via Stripe Checkout. After payment, return to this app and enter your checkout email to unlock.")
+        st.write(
+            "Start your monthly subscription via Stripe Checkout. After payment, return to this app "
+            "and enter your checkout email to unlock."
+        )
         _render_subscribe_cta(payment_url)
 
     with col_login:
