@@ -12,76 +12,176 @@ import pandas as pd
 import requests
 import streamlit as st
 
+try:
+    import psycopg2
+    import psycopg2.extras
+    HAS_PSYCOPG2 = True
+except ImportError:
+    HAS_PSYCOPG2 = False
+
 DB_PATH = os.getenv("SITERADAR_DB_PATH", "siteradar_pro.db")
 
 
+def _get_database_url() -> str:
+    try:
+        if "DATABASE_URL" in st.secrets and st.secrets["DATABASE_URL"]:
+            return str(st.secrets["DATABASE_URL"]).strip()
+    except Exception:
+        pass
+    return os.getenv("DATABASE_URL", "").strip()
+
+
+def _uses_postgres() -> bool:
+    url = _get_database_url()
+    return bool(url and (url.startswith("postgres://") or url.startswith("postgresql://")) and HAS_PSYCOPG2)
+
+
+class _DbCursor:
+    def __init__(self, raw_cursor, is_postgres: bool):
+        self._cur = raw_cursor
+        self._is_postgres = is_postgres
+
+    def _adapt_sql(self, sql: str) -> str:
+        if not self._is_postgres:
+            return sql
+        adapted = sql.replace("?", "%s")
+        adapted = re.sub(r"\bINTEGER PRIMARY KEY AUTOINCREMENT\b", "SERIAL PRIMARY KEY", adapted, flags=re.IGNORECASE)
+        adapted = re.sub(r"\bAUTOINCREMENT\b", "", adapted, flags=re.IGNORECASE)
+        return adapted
+
+    def execute(self, sql: str, params=None):
+        query = self._adapt_sql(sql)
+        if params is None:
+            self._cur.execute(query)
+        else:
+            self._cur.execute(query, params)
+        return self
+
+    def fetchone(self):
+        return self._cur.fetchone()
+
+    def fetchall(self):
+        return self._cur.fetchall()
+
+    @property
+    def description(self):
+        return self._cur.description
+
+
+class _DbConnection:
+    def __init__(self, raw_conn, is_postgres: bool):
+        self._conn = raw_conn
+        self._is_postgres = is_postgres
+
+    def cursor(self):
+        return _DbCursor(self._conn.cursor(), self._is_postgres)
+
+    def execute(self, sql: str, params=None):
+        cur = self.cursor()
+        cur.execute(sql, params)
+        return cur
+
+    def commit(self):
+        self._conn.commit()
+
+    def close(self):
+        self._conn.close()
+
+
+def _get_db_connection() -> _DbConnection:
+    if _uses_postgres():
+        url = _get_database_url()
+        sslmode = "require" if "sslmode=" not in url else None
+        if sslmode:
+            raw_conn = psycopg2.connect(url, sslmode=sslmode)
+        else:
+            raw_conn = psycopg2.connect(url)
+        return _DbConnection(raw_conn, is_postgres=True)
+
+    raw_conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    return _DbConnection(raw_conn, is_postgres=False)
+
+
+def _read_sql_df(sql: str, params=None) -> pd.DataFrame:
+    conn = _get_db_connection()
+    try:
+        cur = conn.execute(sql, params)
+        rows = cur.fetchall()
+        cols = [desc[0] for desc in cur.description] if cur.description else []
+        return pd.DataFrame(rows, columns=cols)
+    finally:
+        conn.close()
+
+
 # ==============================================================================
-# DATABASE INITIALIZATION (SQLite persistence for CRM, Alerts & Architects)
+# DATABASE INITIALIZATION (Postgres via DATABASE_URL with SQLite fallback)
 # ==============================================================================
 def init_upgrades_db():
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
-    cur = conn.cursor()
+    conn = _get_db_connection()
+    try:
+        cur = conn.cursor()
 
-    # 5. Lead CRM & Pipeline Tracker
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS lead_crm (
-            user_email TEXT NOT NULL,
-            lead_ref TEXT NOT NULL,
-            site_address TEXT,
-            council TEXT,
-            est_value REAL DEFAULT 0,
-            status TEXT DEFAULT 'New',
-            notes TEXT DEFAULT '',
-            follow_up_date TEXT DEFAULT '',
-            updated_at TEXT,
-            PRIMARY KEY (user_email, lead_ref)
-        )
-    """)
+        # 5. Lead CRM & Pipeline Tracker
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS lead_crm (
+                user_email TEXT NOT NULL,
+                lead_ref TEXT NOT NULL,
+                site_address TEXT,
+                council TEXT,
+                est_value REAL DEFAULT 0,
+                status TEXT DEFAULT 'New',
+                notes TEXT DEFAULT '',
+                follow_up_date TEXT DEFAULT '',
+                updated_at TEXT,
+                PRIMARY KEY (user_email, lead_ref)
+            )
+        """)
 
-    # 2. Alert Preferences (Email & WhatsApp)
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS alert_subscriptions (
-            user_email TEXT PRIMARY KEY,
-            whatsapp_number TEXT DEFAULT '',
-            postcodes TEXT DEFAULT '',
-            trades TEXT DEFAULT '',
-            frequency TEXT DEFAULT 'Daily',
-            email_enabled INTEGER DEFAULT 1,
-            whatsapp_enabled INTEGER DEFAULT 0,
-            updated_at TEXT
-        )
-    """)
+        # 2. Alert Preferences (Email & WhatsApp)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS alert_subscriptions (
+                user_email TEXT PRIMARY KEY,
+                whatsapp_number TEXT DEFAULT '',
+                postcodes TEXT DEFAULT '',
+                trades TEXT DEFAULT '',
+                frequency TEXT DEFAULT 'Daily',
+                email_enabled INTEGER DEFAULT 1,
+                whatsapp_enabled INTEGER DEFAULT 0,
+                updated_at TEXT
+            )
+        """)
 
-    # 3. Architect & Planning Agent Contact Enrichment Directory
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS architect_directory (
-            agent_name TEXT PRIMARY KEY,
-            firm_name TEXT DEFAULT '',
-            email TEXT DEFAULT '',
-            phone TEXT DEFAULT '',
-            website TEXT DEFAULT '',
-            linkedin_url TEXT DEFAULT '',
-            updated_at TEXT
-        )
-    """)
+        # 3. Architect & Planning Agent Contact Enrichment Directory
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS architect_directory (
+                agent_name TEXT PRIMARY KEY,
+                firm_name TEXT DEFAULT '',
+                email TEXT DEFAULT '',
+                phone TEXT DEFAULT '',
+                website TEXT DEFAULT '',
+                linkedin_url TEXT DEFAULT '',
+                updated_at TEXT
+            )
+        """)
 
-    # 4. Direct-Mail Fulfillment Order Log (Stannp / Lob)
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS direct_mail_orders (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_email TEXT NOT NULL,
-            lead_refs TEXT NOT NULL,
-            letter_count INTEGER NOT NULL,
-            price_gbp REAL NOT NULL,
-            provider TEXT DEFAULT 'stannp',
-            provider_batch_id TEXT DEFAULT '',
-            status TEXT DEFAULT 'Pending Payment',
-            created_at TEXT
-        )
-    """)
+        # 4. Direct-Mail Fulfillment Order Log (Stannp / Lob)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS direct_mail_orders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_email TEXT NOT NULL,
+                lead_refs TEXT NOT NULL,
+                letter_count INTEGER NOT NULL,
+                price_gbp REAL NOT NULL,
+                provider TEXT DEFAULT 'stannp',
+                provider_batch_id TEXT DEFAULT '',
+                status TEXT DEFAULT 'Pending Payment',
+                created_at TEXT
+            )
+        """)
 
-    conn.commit()
-    conn.close()
+        conn.commit()
+    finally:
+        conn.close()
 
 
 # ==============================================================================
@@ -162,43 +262,48 @@ def save_alert_preferences(
     whatsapp_enabled: bool,
 ):
     init_upgrades_db()
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute(
-        """
-        INSERT INTO alert_subscriptions
-            (user_email, whatsapp_number, postcodes, trades, frequency, email_enabled, whatsapp_enabled, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(user_email) DO UPDATE SET
-            whatsapp_number=excluded.whatsapp_number,
-            postcodes=excluded.postcodes,
-            trades=excluded.trades,
-            frequency=excluded.frequency,
-            email_enabled=excluded.email_enabled,
-            whatsapp_enabled=excluded.whatsapp_enabled,
-            updated_at=excluded.updated_at
-        """,
-        (
-            user_email.lower().strip(),
-            whatsapp_number.strip(),
-            postcodes.strip(),
-            trades.strip(),
-            frequency,
-            int(email_enabled),
-            int(whatsapp_enabled),
-            datetime.utcnow().isoformat(),
-        ),
-    )
-    conn.commit()
-    conn.close()
+    conn = _get_db_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO alert_subscriptions
+                (user_email, whatsapp_number, postcodes, trades, frequency, email_enabled, whatsapp_enabled, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_email) DO UPDATE SET
+                whatsapp_number=excluded.whatsapp_number,
+                postcodes=excluded.postcodes,
+                trades=excluded.trades,
+                frequency=excluded.frequency,
+                email_enabled=excluded.email_enabled,
+                whatsapp_enabled=excluded.whatsapp_enabled,
+                updated_at=excluded.updated_at
+            """,
+            (
+                user_email.lower().strip(),
+                whatsapp_number.strip(),
+                postcodes.strip(),
+                trades.strip(),
+                frequency,
+                int(email_enabled),
+                int(whatsapp_enabled),
+                datetime.utcnow().isoformat(),
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def get_alert_preferences(user_email: str) -> dict:
     init_upgrades_db()
-    conn = sqlite3.connect(DB_PATH)
-    cur = conn.cursor()
-    cur.execute("SELECT * FROM alert_subscriptions WHERE user_email = ?", (user_email.lower().strip(),))
-    row = cur.fetchone()
-    conn.close()
+    conn = _get_db_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM alert_subscriptions WHERE user_email = ?", (user_email.lower().strip(),))
+        row = cur.fetchone()
+    finally:
+        conn.close()
+
     if not row:
         return {
             "whatsapp_number": "",
@@ -236,7 +341,7 @@ def send_approval_digest_email(to_email: str, leads_df: pd.DataFrame, postcodes_
     for _, r in leads_df.head(8).iterrows():
         ref = r.get("Reference", "N/A")
         addr = r.get("Site Address", "Address on file")
-        val = r.get("Est. Value (£)", 0)
+        val = r.get("Est. Value (£)", r.get("Est. Guide Value (£)", 0))
         stage = r.get("Stage", "Submitted")
         rows_html += f"<li><strong>{addr}</strong> ({ref}) — {stage} | Est. £{val:,}</li>"
 
@@ -279,7 +384,8 @@ def send_whatsapp_digest(whatsapp_number: str, count: int, postcodes_label: str)
     if not (sid and token and whatsapp_number):
         return False, "Twilio WhatsApp secrets or destination number missing."
 
-    to_wa = whatsapp_number if whatsapp_number.startswith("whatsapp:") else f"whatsapp:{whatsapp_number}"
+    clean_num = whatsapp_number.strip()
+    to_wa = clean_num if clean_num.startswith("whatsapp:") else f"whatsapp:{clean_num}"
     body = (
         f"SiteRadar Alert: {count} new residential building leads in {postcodes_label}. "
         f"Open dashboard to download & print homeowner letters: {app_url}"
@@ -293,7 +399,7 @@ def send_whatsapp_digest(whatsapp_number: str, count: int, postcodes_label: str)
             timeout=15,
         )
         if resp.status_code in (200, 201):
-            return True, f"WhatsApp alert sent to {whatsapp_number}"
+            return True, f"WhatsApp alert sent to {clean_num}"
         return False, f"Twilio error ({resp.status_code}): {resp.text}"
     except Exception as exc:
         return False, f"WhatsApp error: {exc}"
@@ -312,7 +418,7 @@ def build_enriched_architect_table(leads_df: pd.DataFrame) -> pd.DataFrame:
     if not agent_col:
         return pd.DataFrame()
 
-    val_col = "Est. Value (£)" if "Est. Value (£)" in leads_df.columns else None
+    val_col = next((c for c in ["Est. Guide Value (£)", "Est. Value (£)"] if c in leads_df.columns), None)
 
     grouped = (
         leads_df[leads_df[agent_col].notna() & (leads_df[agent_col].astype(str).str.strip() != "")]
@@ -325,9 +431,9 @@ def build_enriched_architect_table(leads_df: pd.DataFrame) -> pd.DataFrame:
     )
     grouped.rename(columns={agent_col: "Architect / Agent"}, inplace=True)
 
-    conn = sqlite3.connect(DB_PATH)
-    dir_df = pd.read_sql_query("SELECT * FROM architect_directory", conn)
-    conn.close()
+    dir_df = _read_sql_df("SELECT * FROM architect_directory")
+    if dir_df.empty:
+        dir_df = pd.DataFrame(columns=["agent_name", "firm_name", "email", "phone", "website", "linkedin_url", "updated_at"])
 
     merged = grouped.merge(dir_df, left_on="Architect / Agent", right_on="agent_name", how="left")
 
@@ -351,22 +457,24 @@ def build_enriched_architect_table(leads_df: pd.DataFrame) -> pd.DataFrame:
 
 def upsert_architect_contact(agent_name: str, email: str, phone: str, website: str = "", linkedin_url: str = ""):
     init_upgrades_db()
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute(
-        """
-        INSERT INTO architect_directory (agent_name, email, phone, website, linkedin_url, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(agent_name) DO UPDATE SET
-            email=excluded.email,
-            phone=excluded.phone,
-            website=excluded.website,
-            linkedin_url=excluded.linkedin_url,
-            updated_at=excluded.updated_at
-        """,
-        (agent_name.strip(), email.strip(), phone.strip(), website.strip(), linkedin_url.strip(), datetime.utcnow().isoformat()),
-    )
-    conn.commit()
-    conn.close()
+    conn = _get_db_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO architect_directory (agent_name, email, phone, website, linkedin_url, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(agent_name) DO UPDATE SET
+                email=excluded.email,
+                phone=excluded.phone,
+                website=excluded.website,
+                linkedin_url=excluded.linkedin_url,
+                updated_at=excluded.updated_at
+            """,
+            (agent_name.strip(), email.strip(), phone.strip(), website.strip(), linkedin_url.strip(), datetime.utcnow().isoformat()),
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 # ==============================================================================
@@ -401,16 +509,18 @@ def dispatch_stannp_letters(
 
     if dry_run or not api_key:
         batch_id = f"PREVIEW-{datetime.utcnow().strftime('%Y%m%d%H%M%S')}"
-        conn = sqlite3.connect(DB_PATH)
-        conn.execute(
-            """
-            INSERT INTO direct_mail_orders (user_email, lead_refs, letter_count, price_gbp, provider, provider_batch_id, status, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (user_email, refs, letter_count, price_gbp, "stannp", batch_id, "Queued (Connect STANNP_API_KEY for Live Post)", datetime.utcnow().isoformat()),
-        )
-        conn.commit()
-        conn.close()
+        conn = _get_db_connection()
+        try:
+            conn.execute(
+                """
+                INSERT INTO direct_mail_orders (user_email, lead_refs, letter_count, price_gbp, provider, provider_batch_id, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (user_email, refs, letter_count, price_gbp, "stannp", batch_id, "Queued (Connect STANNP_API_KEY for Live Post)", datetime.utcnow().isoformat()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
         return True, f"Order logged ({letter_count} letters — £{price_gbp:.2f}). Add STANNP_API_KEY to dispatch physical mail automatically."
 
     sent_ok = 0
@@ -449,16 +559,18 @@ def dispatch_stannp_letters(
         if resp.status_code in (200, 201):
             sent_ok += 1
 
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute(
-        """
-        INSERT INTO direct_mail_orders (user_email, lead_refs, letter_count, price_gbp, provider, provider_batch_id, status, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (user_email, refs, sent_ok, price_gbp, "stannp", f"LIVE-{datetime.utcnow().strftime('%Y%m%d%H%M')}", f"Dispatched ({sent_ok}/{letter_count})", datetime.utcnow().isoformat()),
-    )
-    conn.commit()
-    conn.close()
+    conn = _get_db_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO direct_mail_orders (user_email, lead_refs, letter_count, price_gbp, provider, provider_batch_id, status, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (user_email, refs, sent_ok, price_gbp, "stannp", f"LIVE-{datetime.utcnow().strftime('%Y%m%d%H%M')}", f"Dispatched ({sent_ok}/{letter_count})", datetime.utcnow().isoformat()),
+        )
+        conn.commit()
+    finally:
+        conn.close()
     return True, f"Dispatched {sent_ok}/{letter_count} physical letters via Royal Mail (£{price_gbp:.2f})."
 
 
@@ -479,43 +591,41 @@ def upsert_crm_lead(
     follow_up_date: str = "",
 ):
     init_upgrades_db()
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute(
-        """
-        INSERT INTO lead_crm (user_email, lead_ref, site_address, council, est_value, status, notes, follow_up_date, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(user_email, lead_ref) DO UPDATE SET
-            status=excluded.status,
-            notes=excluded.notes,
-            follow_up_date=excluded.follow_up_date,
-            updated_at=excluded.updated_at
-        """,
-        (
-            user_email.lower().strip(),
-            lead_ref.strip(),
-            site_address,
-            council,
-            float(est_value or 0),
-            status,
-            notes,
-            follow_up_date,
-            datetime.utcnow().isoformat(),
-        ),
-    )
-    conn.commit()
-    conn.close()
+    conn = _get_db_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO lead_crm (user_email, lead_ref, site_address, council, est_value, status, notes, follow_up_date, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_email, lead_ref) DO UPDATE SET
+                status=excluded.status,
+                notes=excluded.notes,
+                follow_up_date=excluded.follow_up_date,
+                updated_at=excluded.updated_at
+            """,
+            (
+                user_email.lower().strip(),
+                lead_ref.strip(),
+                site_address,
+                council,
+                float(est_value or 0),
+                status,
+                notes,
+                follow_up_date,
+                datetime.utcnow().isoformat(),
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def get_user_crm_df(user_email: str) -> pd.DataFrame:
     init_upgrades_db()
-    conn = sqlite3.connect(DB_PATH)
-    df = pd.read_sql_query(
+    return _read_sql_df(
         "SELECT lead_ref AS Reference, site_address AS Address, council AS Council, est_value AS [Est. Value (£)], status AS Stage, follow_up_date AS [Follow-Up], notes AS Notes, updated_at AS Updated FROM lead_crm WHERE user_email = ? ORDER BY updated_at DESC",
-        conn,
-        params=(user_email.lower().strip(),),
+        (user_email.lower().strip(),),
     )
-    conn.close()
-    return df
 
 
 # ==============================================================================
@@ -560,12 +670,13 @@ def render_upgrades_panel(leads_df: pd.DataFrame, user_email: str = "member@site
                 if st.form_submit_button("Save to Pipeline"):
                     chosen_ref = chosen.split(" — ")[0].strip()
                     matched_row = leads_df[leads_df["Reference"].astype(str) == chosen_ref].iloc[0]
+                    est_val = matched_row.get("Est. Value (£)", matched_row.get("Est. Guide Value (£)", 0))
                     upsert_crm_lead(
                         user_email=user_email,
                         lead_ref=chosen_ref,
                         site_address=str(matched_row.get("Site Address", "")),
                         council=str(matched_row.get("Council", "")),
-                        est_value=float(matched_row.get("Est. Value (£)", 0) or 0),
+                        est_value=float(est_val or 0),
                         status=new_stage,
                         notes=notes,
                         follow_up_date=str(follow_up),
@@ -608,12 +719,13 @@ def render_upgrades_panel(leads_df: pd.DataFrame, user_email: str = "member@site
                     )
                     if ok:
                         for _, row in preview_batch.head(batch_size).iterrows():
+                            row_val = row.get("Est. Value (£)", row.get("Est. Guide Value (£)", 0))
                             upsert_crm_lead(
                                 user_email=user_email,
                                 lead_ref=str(row.get("Reference", "")),
                                 site_address=str(row.get("Site Address", "")),
                                 council=str(row.get("Council", "")),
-                                est_value=float(row.get("Est. Value (£)", 0) or 0),
+                                est_value=float(row_val or 0),
                                 status="Letter Sent",
                                 notes=f"Dispatched via SiteRadar Print & Post (£{bundle_price:.2f} batch)",
                             )
@@ -665,5 +777,14 @@ def render_upgrades_panel(leads_df: pd.DataFrame, user_email: str = "member@site
                 st.success("Alert preferences saved.")
 
         if st.button("Send Test Digest Now"):
-            ok_e, msg_e = send_approval_digest_email(user_email, leads_df, prefs["postcodes"] or "Your Territory")
-            st.info(msg_e)
+            messages = []
+            if prefs["email_enabled"]:
+                ok_e, msg_e = send_approval_digest_email(user_email, leads_df, prefs["postcodes"] or "Your Territory")
+                messages.append(msg_e)
+            if prefs["whatsapp_enabled"] and prefs["whatsapp_number"]:
+                ok_w, msg_w = send_whatsapp_digest(prefs["whatsapp_number"], len(leads_df), prefs["postcodes"] or "Your Territory")
+                messages.append(msg_w)
+            if not messages:
+                ok_e, msg_e = send_approval_digest_email(user_email, leads_df, prefs["postcodes"] or "Your Territory")
+                messages.append(msg_e)
+            st.info(" | ".join(messages))
