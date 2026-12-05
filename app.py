@@ -557,3 +557,57 @@ Best regards,
                 mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 width="stretch"
             )
+# ==============================================================================
+# SITERADAR UPGRADES INTEGRATION (STEP 2 + STEP 3 IN ONE BLOCK)
+# Paste this at the bottom of app.py — no hunting through existing lines needed.
+# ==============================================================================
+try:
+    from upgrades_engine import clean_leads_dataframe, render_upgrades_panel
+
+    def _run_siteradar_upgrades():
+        # 1. Locate your active DataFrame automatically (checks session_state first, then module globals)
+        candidate_names = ["filtered_df", "df_filtered", "leads_df", "df", "data"]
+        target_df = None
+        target_name = None
+
+        for name in candidate_names:
+            if name in st.session_state and hasattr(st.session_state[name], "columns"):
+                target_df = st.session_state[name]
+                target_name = name
+                break
+            if name in globals() and hasattr(globals()[name], "columns"):
+                target_df = globals()[name]
+                target_name = name
+                break
+
+        if target_df is None or getattr(target_df, "empty", True):
+            return
+
+        # 2. Clean non-building /FUL noise (signage, tree works, condition discharges)
+        cleaned_df, removed_noise_count = clean_leads_dataframe(target_df)
+
+        # Write cleaned DataFrame back so exports/views stay aligned if desired
+        if target_name in st.session_state:
+            st.session_state[target_name] = cleaned_df
+        elif target_name in globals():
+            globals()[target_name] = cleaned_df
+
+        # 3. Resolve logged-in user email if available, otherwise fallback to member email
+        active_user = (
+            st.session_state.get("user_email")
+            or st.session_state.get("email")
+            or st.session_state.get("subscriber_email")
+            or "member@siteradar.co.uk"
+        )
+
+        # 4. Render CRM, Direct Mail, Enriched Architects & Alerts panel
+        render_upgrades_panel(
+            cleaned_df,
+            user_email=str(active_user),
+            noise_removed=removed_noise_count,
+        )
+
+    _run_siteradar_upgrades()
+
+except Exception as _upgrade_err:
+    st.warning(f"Upgrades module notice: {_upgrade_err}")
