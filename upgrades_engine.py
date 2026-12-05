@@ -623,7 +623,7 @@ def upsert_crm_lead(
 def get_user_crm_df(user_email: str) -> pd.DataFrame:
     init_upgrades_db()
     return _read_sql_df(
-        "SELECT lead_ref AS Reference, site_address AS Address, council AS Council, est_value AS [Est. Value (£)], status AS Stage, follow_up_date AS [Follow-Up], notes AS Notes, updated_at AS Updated FROM lead_crm WHERE user_email = ? ORDER BY updated_at DESC",
+        'SELECT lead_ref AS "Reference", site_address AS "Address", council AS "Council", est_value AS "Est. Value (£)", status AS "Stage", follow_up_date AS "Follow-Up", notes AS "Notes", updated_at AS "Updated" FROM lead_crm WHERE user_email = ? ORDER BY updated_at DESC',
         (user_email.lower().strip(),),
     )
 
