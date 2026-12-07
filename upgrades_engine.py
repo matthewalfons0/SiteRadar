@@ -597,7 +597,7 @@ def _build_stannp_payload(
     if template_id.isdigit():
         payload["template"] = template_id
     else:
-        payload["html"] = letter_html
+        payload["pages"] = letter_html
     if test_mode:
         payload["test"] = "true"
     return payload
