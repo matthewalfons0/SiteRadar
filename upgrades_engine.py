@@ -3,80 +3,108 @@ import json
 import os
 import re
 import sqlite3
-import smtplib
-from datetime import datetime
-from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
-from urllib.parse import quote_plus
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 import requests
 import streamlit as st
 
-try:
-    import stripe
-    HAS_STRIPE = True
-except ImportError:
-    stripe = None
-    HAS_STRIPE = False
+# ==============================================================================
+# CONFIGURATION & CONSTANTS
+# ==============================================================================
+PRICE_PER_LETTER_GBP = 1.25
+STANNP_ENDPOINT = "https://api-eu.stannp.com/v1/letters/create"
+CRM_STAGES = ["New", "Contacted", "Quote Sent", "Won", "Lost"]
 
-try:
-    import psycopg2
-    HAS_PSYCOPG2 = True
-except ImportError:
-    HAS_PSYCOPG2 = False
+NOISE_KEYWORDS = [
+    "tree",
+    "tpo",
+    "preservation order",
+    "felling",
+    "crown reduction",
+    "crown lift",
+    "advertisement",
+    "signage",
+    "fascia sign",
+    "discharge of condition",
+    "non-material amendment",
+    "non material amendment",
+    "certificate of lawfulness",
+    "lawful development",
+    "prior approval",
+    "telecom",
+    "mast",
+    "antenna",
+    "hedge",
+    "hedgerow",
+]
 
-DB_PATH = os.getenv("SITERADAR_DB_PATH", "siteradar_pro.db")
-UK_POSTCODE_RE = re.compile(r"\b([A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2})\b", re.IGNORECASE)
+_NOISE_RE = re.compile("|".join(re.escape(k) for k in NOISE_KEYWORDS), re.IGNORECASE)
 
 
 def _get_secret(key: str, default: str = "") -> str:
     try:
-        val = st.secrets.get(key)
-        if val is not None and str(val).strip():
-            return str(val).strip()
+        if key in st.secrets:
+            val = st.secrets[key]
+            if val is not None:
+                return str(val).strip()
     except Exception:
         pass
-    try:
-        if key in st.secrets and st.secrets[key] is not None:
-            return str(st.secrets[key]).strip()
-    except Exception:
-        pass
-    return os.getenv(key, default).strip()
+    return str(os.environ.get(key, default) or "").strip()
 
 
-def _get_stripe_key() -> str:
-    return _get_secret("STRIPE_SECRET_KEY", "") or _get_secret("STRIPE_API_KEY", "")
-
-
-def _get_database_url() -> str:
-    return _get_secret("DATABASE_URL", "")
-
-
-def _uses_postgres() -> bool:
-    url = _get_database_url()
-    return bool(url and (url.startswith("postgres://") or url.startswith("postgresql://")) and HAS_PSYCOPG2)
-
-
-class _DbCursor:
+# ==============================================================================
+# DATABASE LAYER (SQLITE + OPTIONAL POSTGRES VIA DATABASE_URL)
+# ==============================================================================
+class _CompatCursor:
     def __init__(self, raw_cursor, is_postgres: bool):
         self._cur = raw_cursor
-        self._is_postgres = is_postgres
+        self._is_pg = is_postgres
 
     def _adapt_sql(self, sql: str) -> str:
-        if not self._is_postgres:
+        if not self._is_pg:
             return sql
         adapted = sql.replace("?", "%s")
-        adapted = re.sub(r"\bINTEGER PRIMARY KEY AUTOINCREMENT\b", "SERIAL PRIMARY KEY", adapted, flags=re.IGNORECASE)
-        adapted = re.sub(r"\bAUTOINCREMENT\b", "", adapted, flags=re.IGNORECASE)
+        adapted = adapted.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY")
+        adapted = adapted.replace("INSERT OR REPLACE INTO", "INSERT INTO")
         return adapted
 
-    def execute(self, sql: str, params=None):
-        query = self._adapt_sql(sql)
-        if params is None:
-            self._cur.execute(query)
-        else:
-            self._cur.execute(query, params)
+    def execute(self, sql: str, params: Tuple[Any, ...] = ()):
+        q = self._adapt_sql(sql)
+        if self._is_pg and "INSERT INTO lead_crm" in q and "ON CONFLICT" not in q:
+            q = q.rstrip().rstrip(";") + """
+                ON CONFLICT (user_email, lead_ref) DO UPDATE SET
+                    site_address = EXCLUDED.site_address,
+                    council = EXCLUDED.council,
+                    est_value = EXCLUDED.est_value,
+                    status = EXCLUDED.status,
+                    notes = EXCLUDED.notes,
+                    follow_up_date = EXCLUDED.follow_up_date,
+                    updated_at = EXCLUDED.updated_at
+            """
+        elif self._is_pg and "INSERT INTO alert_subscriptions" in q and "ON CONFLICT" not in q:
+            q = q.rstrip().rstrip(";") + """
+                ON CONFLICT (user_email) DO UPDATE SET
+                    whatsapp_number = EXCLUDED.whatsapp_number,
+                    postcodes = EXCLUDED.postcodes,
+                    trades = EXCLUDED.trades,
+                    frequency = EXCLUDED.frequency,
+                    email_enabled = EXCLUDED.email_enabled,
+                    whatsapp_enabled = EXCLUDED.whatsapp_enabled,
+                    updated_at = EXCLUDED.updated_at
+            """
+        elif self._is_pg and "INSERT INTO architect_directory" in q and "ON CONFLICT" not in q:
+            q = q.rstrip().rstrip(";") + """
+                ON CONFLICT (agent_name) DO UPDATE SET
+                    firm_name = EXCLUDED.firm_name,
+                    email = EXCLUDED.email,
+                    phone = EXCLUDED.phone,
+                    website = EXCLUDED.website,
+                    linkedin_url = EXCLUDED.linkedin_url,
+                    updated_at = EXCLUDED.updated_at
+            """
+        self._cur.execute(q, params)
         return self
 
     def fetchone(self):
@@ -86,22 +114,17 @@ class _DbCursor:
         return self._cur.fetchall()
 
     @property
-    def description(self):
-        return self._cur.description
+    def lastrowid(self):
+        return getattr(self._cur, "lastrowid", None)
 
 
-class _DbConnection:
+class _CompatConnection:
     def __init__(self, raw_conn, is_postgres: bool):
         self._conn = raw_conn
-        self._is_postgres = is_postgres
+        self.is_postgres = is_postgres
 
-    def cursor(self):
-        return _DbCursor(self._conn.cursor(), self._is_postgres)
-
-    def execute(self, sql: str, params=None):
-        cur = self.cursor()
-        cur.execute(sql, params)
-        return cur
+    def cursor(self) -> _CompatCursor:
+        return _CompatCursor(self._conn.cursor(), self.is_postgres)
 
     def commit(self):
         self._conn.commit()
@@ -110,41 +133,37 @@ class _DbConnection:
         self._conn.rollback()
 
     def close(self):
-        self._conn.close()
+        try:
+            self._conn.close()
+        except Exception:
+            pass
 
 
-def _get_db_connection() -> _DbConnection:
-    if _uses_postgres():
-        url = _get_database_url()
-        if "sslmode=" not in url:
-            raw_conn = psycopg2.connect(url, sslmode="require")
-        else:
-            raw_conn = psycopg2.connect(url)
-        return _DbConnection(raw_conn, is_postgres=True)
+def _get_db_connection() -> _CompatConnection:
+    db_url = _get_secret("DATABASE_URL", "")
+    if db_url.startswith(("postgres://", "postgresql://")):
+        try:
+            import psycopg2  # type: ignore
 
-    raw_conn = sqlite3.connect(DB_PATH, check_same_thread=False)
-    return _DbConnection(raw_conn, is_postgres=False)
+            conn = psycopg2.connect(db_url)
+            return _CompatConnection(conn, is_postgres=True)
+        except Exception:
+            pass
 
-
-def _read_sql_df(sql: str, params=None) -> pd.DataFrame:
-    conn = _get_db_connection()
-    try:
-        cur = conn.execute(sql, params)
-        rows = cur.fetchall()
-        cols = [desc[0] for desc in cur.description] if cur.description else []
-        return pd.DataFrame(rows, columns=cols)
-    finally:
-        conn.close()
+    db_path = _get_secret("UPGRADES_DB_PATH", "siteradar_upgrades.db")
+    parent = os.path.dirname(db_path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    conn = sqlite3.connect(db_path, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    return _CompatConnection(conn, is_postgres=False)
 
 
-# ==============================================================================
-# DATABASE INITIALIZATION (Postgres via DATABASE_URL with SQLite fallback)
-# ==============================================================================
-def init_upgrades_db():
+@st.cache_resource(show_spinner=False)
+def _ensure_upgrades_schema_once() -> bool:
     conn = _get_db_connection()
     try:
         cur = conn.cursor()
-
         cur.execute("""
             CREATE TABLE IF NOT EXISTS lead_crm (
                 user_email TEXT NOT NULL,
@@ -159,7 +178,6 @@ def init_upgrades_db():
                 PRIMARY KEY (user_email, lead_ref)
             )
         """)
-
         cur.execute("""
             CREATE TABLE IF NOT EXISTS alert_subscriptions (
                 user_email TEXT PRIMARY KEY,
@@ -172,7 +190,6 @@ def init_upgrades_db():
                 updated_at TEXT
             )
         """)
-
         cur.execute("""
             CREATE TABLE IF NOT EXISTS architect_directory (
                 agent_name TEXT PRIMARY KEY,
@@ -184,7 +201,6 @@ def init_upgrades_db():
                 updated_at TEXT
             )
         """)
-
         cur.execute("""
             CREATE TABLE IF NOT EXISTS direct_mail_orders (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -203,7 +219,6 @@ def init_upgrades_db():
                 created_at TEXT
             )
         """)
-
         extra_cols = [
             "ALTER TABLE direct_mail_orders ADD COLUMN builder_company TEXT DEFAULT ''",
             "ALTER TABLE direct_mail_orders ADD COLUMN builder_phone TEXT DEFAULT ''",
@@ -220,76 +235,218 @@ def init_upgrades_db():
                     conn.rollback()
                 except Exception:
                     pass
+        conn.commit()
+        return True
+    finally:
+        conn.close()
 
+
+def init_upgrades_db():
+    _ensure_upgrades_schema_once()
+
+
+# ==============================================================================
+# DATA CLEANING & COLUMN HELPERS
+# ==============================================================================
+def _find_col(df: pd.DataFrame, candidates: List[str]) -> Optional[str]:
+    lower_map = {str(c).strip().lower(): c for c in df.columns}
+    for cand in candidates:
+        if cand.lower() in lower_map:
+            return lower_map[cand.lower()]
+    for c in df.columns:
+        cl = str(c).strip().lower()
+        for cand in candidates:
+            if cand.lower() in cl:
+                return c
+    return None
+
+
+def clean_leads_dataframe(df: pd.DataFrame) -> Tuple[pd.DataFrame, int]:
+    if df is None or df.empty:
+        return pd.DataFrame(), 0
+
+    cleaned = df.copy()
+    initial_count = len(cleaned)
+
+    desc_col = _find_col(cleaned, ["description", "proposal", "details", "summary", "text"])
+    if desc_col:
+        mask_noise = cleaned[desc_col].fillna("").astype(str).apply(lambda s: bool(_NOISE_RE.search(s)))
+        cleaned = cleaned[~mask_noise].copy()
+
+    ref_col = _find_col(cleaned, ["reference", "ref", "application_reference", "id", "uid"])
+    addr_col = _find_col(cleaned, ["address", "site_address", "location", "property"])
+    if ref_col:
+        cleaned["_dedup_key"] = cleaned[ref_col].fillna("").astype(str).str.strip().str.lower()
+        non_empty_refs = cleaned["_dedup_key"] != ""
+        dedup_valid = cleaned[non_empty_refs].drop_duplicates(subset=["_dedup_key"], keep="first")
+        dedup_empty = cleaned[~non_empty_refs]
+        if addr_col:
+            dedup_empty = dedup_empty.drop_duplicates(
+                subset=[addr_col, desc_col] if desc_col else [addr_col], keep="first"
+            )
+        cleaned = pd.concat([dedup_valid, dedup_empty], ignore_index=True).drop(columns=["_dedup_key"], errors="ignore")
+    elif addr_col:
+        subset_cols = [addr_col] + ([desc_col] if desc_col else [])
+        cleaned = cleaned.drop_duplicates(subset=subset_cols, keep="first")
+
+    removed_count = max(0, initial_count - len(cleaned))
+    return cleaned.reset_index(drop=True), removed_count
+
+
+# ==============================================================================
+# CRM & ARCHITECT DIRECTORY HELPERS
+# ==============================================================================
+def upsert_crm_record(
+    user_email: str,
+    lead_ref: str,
+    site_address: str,
+    council: str,
+    est_value: float,
+    status: str,
+    notes: str,
+    follow_up_date: str,
+):
+    init_upgrades_db()
+    now_iso = datetime.utcnow().isoformat(timespec="seconds")
+    conn = _get_db_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            INSERT OR REPLACE INTO lead_crm
+                (user_email, lead_ref, site_address, council, est_value, status, notes, follow_up_date, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                user_email.strip().lower(),
+                str(lead_ref).strip(),
+                str(site_address or "").strip(),
+                str(council or "").strip(),
+                float(est_value or 0.0),
+                str(status or "New").strip(),
+                str(notes or "").strip(),
+                str(follow_up_date or "").strip(),
+                now_iso,
+            ),
+        )
         conn.commit()
     finally:
         conn.close()
 
 
+def load_crm_map(user_email: str) -> Dict[str, Dict[str, Any]]:
+    init_upgrades_db()
+    conn = _get_db_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT lead_ref, site_address, council, est_value, status, notes, follow_up_date, updated_at
+            FROM lead_crm
+            WHERE user_email = ?
+            """,
+            (user_email.strip().lower(),),
+        )
+        rows = cur.fetchall()
+        out: Dict[str, Dict[str, Any]] = {}
+        for r in rows:
+            if isinstance(r, sqlite3.Row):
+                ref = r["lead_ref"]
+                out[ref] = {
+                    "site_address": r["site_address"],
+                    "council": r["council"],
+                    "est_value": r["est_value"],
+                    "status": r["status"],
+                    "notes": r["notes"],
+                    "follow_up_date": r["follow_up_date"],
+                    "updated_at": r["updated_at"],
+                }
+            else:
+                ref = r[0]
+                out[ref] = {
+                    "site_address": r[1],
+                    "council": r[2],
+                    "est_value": r[3],
+                    "status": r[4],
+                    "notes": r[5],
+                    "follow_up_date": r[6],
+                    "updated_at": r[7],
+                }
+        return out
+    finally:
+        conn.close()
+
+
+def upsert_architect_contact(
+    agent_name: str,
+    firm_name: str,
+    email: str,
+    phone: str,
+    website: str,
+    linkedin_url: str,
+):
+    init_upgrades_db()
+    now_iso = datetime.utcnow().isoformat(timespec="seconds")
+    conn = _get_db_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            INSERT OR REPLACE INTO architect_directory
+                (agent_name, firm_name, email, phone, website, linkedin_url, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(agent_name or "").strip(),
+                str(firm_name or "").strip(),
+                str(email or "").strip(),
+                str(phone or "").strip(),
+                str(website or "").strip(),
+                str(linkedin_url or "").strip(),
+                now_iso,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def load_architect_directory() -> Dict[str, Dict[str, str]]:
+    init_upgrades_db()
+    conn = _get_db_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT agent_name, firm_name, email, phone, website, linkedin_url FROM architect_directory"
+        )
+        rows = cur.fetchall()
+        out: Dict[str, Dict[str, str]] = {}
+        for r in rows:
+            if isinstance(r, sqlite3.Row):
+                out[r["agent_name"]] = {
+                    "firm_name": r["firm_name"] or "",
+                    "email": r["email"] or "",
+                    "phone": r["phone"] or "",
+                    "website": r["website"] or "",
+                    "linkedin_url": r["linkedin_url"] or "",
+                }
+            else:
+                out[r[0]] = {
+                    "firm_name": r[1] or "",
+                    "email": r[2] or "",
+                    "phone": r[3] or "",
+                    "website": r[4] or "",
+                    "linkedin_url": r[5] or "",
+                }
+        return out
+    finally:
+        conn.close()
+
+
 # ==============================================================================
-# 1. CLEAN DATA ACCURACY FIRST (Non-Building / Noise Filter)
+# ALERTS & NOTIFICATIONS HELPERS
 # ==============================================================================
-NON_BUILDING_KEYWORDS = [
-    r"\billuminated sign\b",
-    r"\btotem sign\b",
-    r"\bfascia sign\b",
-    r"\badvertisement\b",
-    r"\badvertising\b",
-    r"\bhoarding sign\b",
-    r"\btree works\b",
-    r"\bfell\b.*\btree",
-    r"\bcrown lift\b",
-    r"\bcrown reduction\b",
-    r"\btpo\b",
-    r"\bconservation area tree\b",
-    r"\bdischarge of condition",
-    r"\bnon[- ]material amendment\b",
-    r"\bcertificate of lawfulness\b",
-    r"\btelecom\b",
-    r"\bmonopole\b",
-    r"\b5g\b.*\bmast\b",
-    r"\bchange of use only\b",
-    r"\bvariation of condition\b",
-    r"\bsubstation\b",
-    r"\bbattery storage\b",
-    r"\bsolar farm\b",
-    r"\bstreet furniture\b",
-    r"\bbollards?\b",
-    r"\bcycle stand\b",
-    r"\batm\b",
-]
-
-_NOISE_REGEX = re.compile("|".join(NON_BUILDING_KEYWORDS), flags=re.IGNORECASE)
-
-
-def is_genuine_physical_build(row: pd.Series) -> bool:
-    text_fields = [
-        str(row.get("Description", "")),
-        str(row.get("description", "")),
-        str(row.get("Proposal", "")),
-        str(row.get("proposal", "")),
-        str(row.get("Project Title", "")),
-        str(row.get("Trade Categories", "")),
-    ]
-    combined = " ".join(text_fields).strip()
-    if not combined:
-        return True
-    return not bool(_NOISE_REGEX.search(combined))
-
-
-def clean_leads_dataframe(df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
-    if df is None or df.empty:
-        return df, 0
-    mask = df.apply(is_genuine_physical_build, axis=1)
-    cleaned = df[mask].copy()
-    removed = int((~mask).sum())
-    return cleaned, removed
-
-
-# ==============================================================================
-# 2. INSTANT EMAIL & WHATSAPP ALERTS FOR NEW LOCAL APPROVALS
-# ==============================================================================
-def save_alert_preferences(
+def save_alert_subscription(
     user_email: str,
     whatsapp_number: str,
     postcodes: str,
@@ -299,31 +456,25 @@ def save_alert_preferences(
     whatsapp_enabled: bool,
 ):
     init_upgrades_db()
+    now_iso = datetime.utcnow().isoformat(timespec="seconds")
     conn = _get_db_connection()
     try:
-        conn.execute(
+        cur = conn.cursor()
+        cur.execute(
             """
-            INSERT INTO alert_subscriptions
+            INSERT OR REPLACE INTO alert_subscriptions
                 (user_email, whatsapp_number, postcodes, trades, frequency, email_enabled, whatsapp_enabled, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(user_email) DO UPDATE SET
-                whatsapp_number=excluded.whatsapp_number,
-                postcodes=excluded.postcodes,
-                trades=excluded.trades,
-                frequency=excluded.frequency,
-                email_enabled=excluded.email_enabled,
-                whatsapp_enabled=excluded.whatsapp_enabled,
-                updated_at=excluded.updated_at
             """,
             (
-                user_email.lower().strip(),
-                whatsapp_number.strip(),
-                postcodes.strip(),
-                trades.strip(),
-                frequency,
-                int(email_enabled),
-                int(whatsapp_enabled),
-                datetime.utcnow().isoformat(),
+                user_email.strip().lower(),
+                str(whatsapp_number or "").strip(),
+                str(postcodes or "").strip().upper(),
+                str(trades or "").strip(),
+                str(frequency or "Daily").strip(),
+                1 if email_enabled else 0,
+                1 if whatsapp_enabled else 0,
+                now_iso,
             ),
         )
         conn.commit()
@@ -331,214 +482,126 @@ def save_alert_preferences(
         conn.close()
 
 
-def get_alert_preferences(user_email: str) -> dict:
+def load_alert_subscription(user_email: str) -> Dict[str, Any]:
     init_upgrades_db()
     conn = _get_db_connection()
     try:
         cur = conn.cursor()
-        cur.execute("SELECT * FROM alert_subscriptions WHERE user_email = ?", (user_email.lower().strip(),))
-        row = cur.fetchone()
+        cur.execute(
+            """
+            SELECT whatsapp_number, postcodes, trades, frequency, email_enabled, whatsapp_enabled
+            FROM alert_subscriptions
+            WHERE user_email = ?
+            """,
+            (user_email.strip().lower(),),
+        )
+        r = cur.fetchone()
+        if not r:
+            return {
+                "whatsapp_number": "",
+                "postcodes": "",
+                "trades": "",
+                "frequency": "Daily",
+                "email_enabled": True,
+                "whatsapp_enabled": False,
+            }
+        if isinstance(r, sqlite3.Row):
+            return {
+                "whatsapp_number": r["whatsapp_number"] or "",
+                "postcodes": r["postcodes"] or "",
+                "trades": r["trades"] or "",
+                "frequency": r["frequency"] or "Daily",
+                "email_enabled": bool(r["email_enabled"]),
+                "whatsapp_enabled": bool(r["whatsapp_enabled"]),
+            }
+        return {
+            "whatsapp_number": r[0] or "",
+            "postcodes": r[1] or "",
+            "trades": r[2] or "",
+            "frequency": r[3] or "Daily",
+            "email_enabled": bool(r[4]),
+            "whatsapp_enabled": bool(r[5]),
+        }
     finally:
         conn.close()
 
-    if not row:
-        return {
-            "whatsapp_number": "",
-            "postcodes": "CB1, CB2, CB3, CB4",
-            "trades": "Extensions & Structural Builders",
-            "frequency": "Daily",
-            "email_enabled": True,
-            "whatsapp_enabled": False,
-        }
-    return {
-        "whatsapp_number": row[1],
-        "postcodes": row[2],
-        "trades": row[3],
-        "frequency": row[4],
-        "email_enabled": bool(row[5]),
-        "whatsapp_enabled": bool(row[6]),
-    }
 
-
-def send_approval_digest_email(to_email: str, leads_df: pd.DataFrame, postcodes_label: str) -> tuple[bool, str]:
-    smtp_host = _get_secret("SMTP_HOST", "")
+def _send_email_via_smtp(to_email: str, subject: str, body_text: str) -> Tuple[bool, str]:
+    smtp_host = _get_secret("SMTP_HOST", "smtp.gmail.com")
     smtp_port = int(_get_secret("SMTP_PORT", "587") or "587")
     smtp_user = _get_secret("SMTP_USER", "")
     smtp_pass = _get_secret("SMTP_PASS", "")
-    app_url = _get_secret("APP_URL", "https://siteradar-uk.streamlit.app/")
+    from_addr = _get_secret("SMTP_FROM", smtp_user or "alerts@siteradar.co.uk")
 
-    if not (smtp_host and smtp_user and smtp_pass):
-        return False, "SMTP credentials not configured in Streamlit Secrets yet."
-
-    count = len(leads_df)
-    subject = f"{count} new building leads in {postcodes_label} — click to print letters"
-
-    rows_html = ""
-    for _, r in leads_df.head(8).iterrows():
-        ref = html.escape(str(r.get("Reference", "N/A")))
-        addr = html.escape(str(r.get("Site Address", "Address on file")))
-        val = r.get("Est. Value (£)", r.get("Est. Guide Value (£)", 0))
-        stage = html.escape(str(r.get("Stage", "Submitted")))
-        rows_html += f"<li><strong>{addr}</strong> ({ref}) — {stage} | Est. £{val:,}</li>"
-
-    safe_url = html.escape(app_url)
-    html_body = f"""
-    <div style="font-family: Arial, sans-serif; max-width: 600px; color: #111;">
-      <h2 style="margin-bottom: 4px;">SiteRadar Local Lead Alert</h2>
-      <p style="color: #444;"><strong>{count} verified physical build leads</strong> matched your {html.escape(postcodes_label)} filter:</p>
-      <ul style="line-height: 1.6;">{rows_html}</ul>
-      <p style="margin-top: 20px;">
-        <a href="{safe_url}" style="background: #0f172a; color: #fff; padding: 12px 20px; text-decoration: none; border-radius: 6px; font-weight: bold;">
-          Open SiteRadar & Print Homeowner Letters →
-        </a>
-      </p>
-    </div>
-    """
-
-    msg = MIMEMultipart("alternative")
-    msg["Subject"] = subject
-    msg["From"] = smtp_user
-    msg["To"] = to_email
-    msg.attach(MIMEText(html_body, "html"))
+    if not smtp_user or not smtp_pass:
+        return False, "SMTP credentials not configured in Streamlit Secrets (SMTP_USER / SMTP_PASS)."
 
     try:
+        import smtplib
+        from email.mime.text import MIMEText
+
+        msg = MIMEText(body_text, "plain", "utf-8")
+        msg["Subject"] = subject
+        msg["From"] = from_addr
+        msg["To"] = to_email
+
         with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as server:
             server.starttls()
             server.login(smtp_user, smtp_pass)
-            server.sendmail(smtp_user, [to_email], msg.as_string())
-        return True, f"Digest sent to {to_email}"
+            server.send_message(msg)
+        return True, f"Email alert sent to {to_email}."
     except Exception as exc:
-        return False, f"Email error: {exc}"
+        return False, f"SMTP error: {exc}"
 
 
-def send_whatsapp_digest(whatsapp_number: str, count: int, postcodes_label: str) -> tuple[bool, str]:
+def _send_whatsapp_via_twilio(to_number: str, message_body: str) -> Tuple[bool, str]:
     sid = _get_secret("TWILIO_ACCOUNT_SID", "")
     token = _get_secret("TWILIO_AUTH_TOKEN", "")
-    from_wa = _get_secret("TWILIO_WHATSAPP_FROM", "whatsapp:+14155238886")
-    app_url = _get_secret("APP_URL", "https://siteradar-uk.streamlit.app/")
+    from_wa = _get_secret("TWILIO_WHATSAPP_FROM", "")
 
-    if not (sid and token and whatsapp_number):
-        return False, "Twilio WhatsApp secrets or destination number missing."
+    if not sid or not token or not from_wa:
+        return False, "Twilio WhatsApp secrets not configured (TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN / TWILIO_WHATSAPP_FROM)."
 
-    clean_num = whatsapp_number.strip()
-    to_wa = clean_num if clean_num.startswith("whatsapp:") else f"whatsapp:{clean_num}"
-    body = (
-        f"SiteRadar Alert: {count} new residential building leads in {postcodes_label}. "
-        f"Open dashboard to download & print homeowner letters: {app_url}"
-    )
+    clean_to = to_number.strip()
+    if not clean_to.startswith("whatsapp:"):
+        if not clean_to.startswith("+"):
+            clean_to = "+44" + clean_to.lstrip("0")
+        clean_to = f"whatsapp:{clean_to}"
+
+    clean_from = from_wa if from_wa.startswith("whatsapp:") else f"whatsapp:{from_wa}"
 
     try:
         resp = requests.post(
             f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json",
+            data={"From": clean_from, "To": clean_to, "Body": message_body},
             auth=(sid, token),
-            data={"From": from_wa, "To": to_wa, "Body": body},
             timeout=15,
         )
         if resp.status_code in (200, 201):
-            return True, f"WhatsApp alert sent to {clean_num}"
-        return False, f"Twilio error ({resp.status_code}): {resp.text}"
+            return True, f"WhatsApp alert dispatched to {clean_to}."
+        return False, f"Twilio API error ({resp.status_code}): {resp.text}"
     except Exception as exc:
-        return False, f"WhatsApp error: {exc}"
+        return False, f"WhatsApp request error: {exc}"
 
 
 # ==============================================================================
-# 3. ARCHITECT & PLANNING AGENT CONTACT ENRICHMENT
+# 1-CLICK DIRECT MAIL (LETTER POLISHER + STRIPE + STANNP)
 # ==============================================================================
-def build_enriched_architect_table(leads_df: pd.DataFrame) -> pd.DataFrame:
-    init_upgrades_db()
-    agent_col = next((c for c in ["Architect / Agent", "Agent", "Architect", "agent_name"] if c in leads_df.columns), None)
-    if not agent_col:
-        return pd.DataFrame()
-
-    val_col = next((c for c in ["Est. Guide Value (£)", "Est. Value (£)"] if c in leads_df.columns), None)
-
-    grouped = (
-        leads_df[leads_df[agent_col].notna() & (leads_df[agent_col].astype(str).str.strip() != "")]
-        .groupby(agent_col, as_index=False)
-        .agg(
-            Active_Apps=(agent_col, "count"),
-            Pipeline_GBP=(val_col, "sum") if val_col else (agent_col, "count"),
-        )
-        .sort_values(by="Active_Apps", ascending=False)
-    )
-    grouped.rename(columns={agent_col: "Architect / Agent"}, inplace=True)
-
-    dir_df = _read_sql_df("SELECT * FROM architect_directory")
-    if dir_df.empty:
-        dir_df = pd.DataFrame(columns=["agent_name", "firm_name", "email", "phone", "website", "linkedin_url", "updated_at"])
-
-    merged = grouped.merge(dir_df, left_on="Architect / Agent", right_on="agent_name", how="left")
-
-    def make_linkedin(row):
-        if pd.notna(row.get("linkedin_url")) and str(row["linkedin_url"]).strip():
-            return row["linkedin_url"]
-        q = quote_plus(f"{row['Architect / Agent']} architect UK")
-        return f"https://www.linkedin.com/search/results/all/?keywords={q}"
-
-    def make_email_guess(row):
-        if pd.notna(row.get("email")) and str(row["email"]).strip():
-            return row["email"]
-        return "Add / Verify"
-
-    merged["Direct Email"] = merged.apply(make_email_guess, axis=1)
-    merged["Direct Phone"] = merged["phone"].fillna("Add / Verify")
-    merged["LinkedIn Profile"] = merged.apply(make_linkedin, axis=1)
-
-    return merged[["Architect / Agent", "Active_Apps", "Pipeline_GBP", "Direct Email", "Direct Phone", "LinkedIn Profile"]]
+def _clean_proposal_for_letter(proposal_raw: str) -> str:
+    txt = re.sub(r"\s+", " ", str(proposal_raw or "")).strip()
+    txt = re.sub(r"\.\s*\.", ".", txt).rstrip(".")
+    if not txt:
+        return "your planned building project"
+    if len(txt) > 1 and txt[0].isupper() and not txt[:2].isupper():
+        txt = txt[0].lower() + txt[1:]
+    return txt
 
 
-def upsert_architect_contact(agent_name: str, email: str, phone: str, website: str = "", linkedin_url: str = ""):
-    init_upgrades_db()
-    conn = _get_db_connection()
-    try:
-        conn.execute(
-            """
-            INSERT INTO architect_directory (agent_name, email, phone, website, linkedin_url, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(agent_name) DO UPDATE SET
-                email=excluded.email,
-                phone=excluded.phone,
-                website=excluded.website,
-                linkedin_url=excluded.linkedin_url,
-                updated_at=excluded.updated_at
-            """,
-            (agent_name.strip(), email.strip(), phone.strip(), website.strip(), linkedin_url.strip(), datetime.utcnow().isoformat()),
-        )
-        conn.commit()
-    finally:
-        conn.close()
-
-
-# ==============================================================================
-# 4. DIRECT-MAIL FULFILLMENT WITH STRIPE CHECKOUT + STANNP API
-# ==============================================================================
-def calculate_mail_bundle_price(letter_count: int) -> float:
-    """£1.25 per physical letter (e.g., 20 letters = £25.00)."""
-    if letter_count <= 0:
-        return 0.0
-    if letter_count == 20:
-        return 25.00
-    return round(letter_count * 1.25, 2)
-
-
-def _extract_uk_postcode(address: str, explicit_postcode: str = "") -> str:
-    pc = str(explicit_postcode or "").strip().upper()
-    if pc:
-        return pc
-    m = UK_POSTCODE_RE.search(str(address or ""))
-    return m.group(1).upper() if m else ""
-
-
-def _split_address_lines(address: str, postcode: str) -> tuple[str, str]:
-    cleaned = str(address or "").strip()
+def _clean_street_without_postcode(addr_raw: str, postcode: str) -> str:
+    street = str(addr_raw or "").strip()
     if postcode:
-        cleaned = re.sub(re.escape(postcode), "", cleaned, flags=re.IGNORECASE).strip(" ,")
-    parts = [p.strip() for p in cleaned.split(",") if p.strip()]
-    if not parts:
-        return cleaned, ""
-    if len(parts) == 1:
-        return parts[0], ""
-    return parts[0], ", ".join(parts[1:])
+        street = re.sub(r",?\s*" + re.escape(postcode) + r"\s*$", "", street, flags=re.IGNORECASE).strip(" ,")
+    return street or str(addr_raw or "").strip()
 
 
 def _build_letter_html(
@@ -548,107 +611,210 @@ def _build_letter_html(
     addr_raw: str,
     postcode: str,
     proposal_raw: str,
-    date_str: str | None = None,
+    date_str: Optional[str] = None,
 ) -> str:
-    safe_company = html.escape(builder_company.strip() or "Local Building Specialist")
-    safe_phone = html.escape(builder_phone.strip())
-    safe_email = html.escape(builder_email.strip())
-    safe_addr = html.escape(addr_raw.strip())
-    safe_postcode = html.escape(postcode.strip().upper())
-    safe_proposal = html.escape(proposal_raw.strip() or "your planned building project")
+    company_display = builder_company.strip() or "[Your Building Company Name]"
+    phone_display = builder_phone.strip() or "[Your Direct Phone]"
+    email_display = builder_email.strip()
+
+    safe_company = html.escape(company_display)
+    safe_phone = html.escape(phone_display)
+    safe_email = html.escape(email_display)
+
+    clean_pc = postcode.strip().upper()
+    clean_street = _clean_street_without_postcode(addr_raw, clean_pc)
+    safe_street = html.escape(clean_street)
+    safe_postcode = html.escape(clean_pc)
+    safe_proposal = html.escape(_clean_proposal_for_letter(proposal_raw))
     today_str = date_str or datetime.now().strftime("%d %B %Y")
 
-    contact_line = " | ".join(
-        [part for part in [f"Tel: {safe_phone}" if safe_phone else "", f"Email: {safe_email}" if safe_email else ""] if part]
-    )
+    contact_parts = [f"Tel: {safe_phone}"]
+    if safe_email:
+        contact_parts.append(f"Email: {safe_email}")
+    contact_line = " &bull; ".join(contact_parts)
+
+    address_block = f"{safe_street}<br>{safe_postcode}" if safe_postcode else safe_street
 
     return f"""
-    <div style="font-family: Arial, sans-serif; font-size: 11pt; line-height: 1.5; padding: 36px; color: #111;">
-        <p><strong>{safe_company}</strong>{("<br>" + contact_line) if contact_line else ""}</p>
-        <p>{today_str}</p>
-        <p>The Homeowner,<br>{safe_addr}<br>{safe_postcode}</p>
-        <p><strong>Re: Your Planned Works at {safe_addr}</strong></p>
-        <p>Dear Homeowner,</p>
-        <p>We noticed your recent planning submission for {safe_proposal} and wanted to introduce ourselves as a local building specialist working in your area.</p>
-        <p>We provide clear, itemised quotations, dependable scheduling, and references from local homeowners. If you are gathering quotes or planning your build timeline, we would be happy to arrange a no-obligation site visit.</p>
-        <p>Kind regards,<br><strong>{safe_company}</strong>{("<br>" + safe_phone) if safe_phone else ""}</p>
+    <div style="font-family: 'Segoe UI', Arial, sans-serif; font-size: 10.5pt; line-height: 1.55; padding: 28px 32px; color: #0F172A; background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; max-width: 680px;">
+        <div style="border-bottom: 2px solid #1E293B; padding-bottom: 10px; margin-bottom: 16px;">
+            <div style="font-size: 13pt; font-weight: 700; color: #0F172A;">{safe_company}</div>
+            <div style="font-size: 9pt; color: #475569; margin-top: 2px;">{contact_line}</div>
+        </div>
+        <p style="margin: 0 0 14px 0; color: #334155;">{today_str}</p>
+        <p style="margin: 0 0 14px 0;"><strong>The Homeowner</strong><br>{address_block}</p>
+        <p style="margin: 0 0 14px 0;"><strong>Re: Tender Enquiry &mdash; Planned Works at {safe_street}</strong></p>
+        <p style="margin: 0 0 12px 0;">Dear Homeowner,</p>
+        <p style="margin: 0 0 12px 0;">We noted your recent planning application regarding {safe_proposal} and wanted to introduce our team as an experienced local building contractor active in your area.</p>
+        <p style="margin: 0 0 12px 0;">We help homeowners move smoothly from planning into construction with clear, itemised quotations, realistic build schedules, and direct homeowner references—so you know exact costs and timelines before committing.</p>
+        <p style="margin: 0 0 16px 0;">If you are currently gathering tender quotes or planning your start date, we would welcome the chance to walk the site with you and provide a no-obligation quote.</p>
+        <p style="margin: 0;">Yours faithfully,<br><br><strong>{safe_company}</strong><br><span style="color: #334155;">{safe_phone}</span></p>
     </div>
     """
 
 
-def _build_stannp_payload(
-    addr1: str,
-    addr2: str,
-    postcode: str,
-    letter_html: str,
-    test_mode: bool = False,
-) -> dict:
-    template_id = _get_secret("STANNP_TEMPLATE_ID", "")
-    payload = {
-        "recipient[firstname]": "The",
-        "recipient[lastname]": "Homeowner",
-        "recipient[address1]": addr1,
-        "recipient[postcode]": postcode,
-        "recipient[country]": "GB",
-        "duplex": "false",
+def _split_uk_address(full_address: str, postcode: str) -> Dict[str, str]:
+    pc = (postcode or "").strip().upper()
+    addr = _clean_street_without_postcode(full_address, pc)
+    if not pc:
+        m = re.search(r"([A-Z]{1,2}\d{1,2}[A-Z]?\s*\d[A-Z]{2})$", addr.upper())
+        if m:
+            pc = m.group(1).strip()
+            addr = addr[: m.start(1)].strip(" ,")
+
+    parts = [p.strip() for p in re.split(r",|\n", addr) if p.strip()]
+    line1 = parts[0] if len(parts) >= 1 else "The Homeowner"
+    line2 = parts[1] if len(parts) >= 2 else ""
+    town = parts[-1] if len(parts) >= 3 else (parts[1] if len(parts) == 2 else "UK")
+
+    return {
+        "address1": line1[:120],
+        "address2": line2[:120],
+        "town": town[:80],
+        "postcode": pc[:20],
+        "country": "GB",
     }
-    if addr2:
-        payload["recipient[address2]"] = addr2
-    if template_id.isdigit():
-        payload["template"] = template_id
-    else:
-        payload["pages"] = letter_html
-    if test_mode:
-        payload["test"] = "true"
-    return payload
 
 
-def _serialize_leads_batch(selected_leads: pd.DataFrame) -> list[dict]:
-    records = []
-    for _, row in selected_leads.iterrows():
-        addr = str(row.get("Site Address", "") or "").strip()
-        pc = _extract_uk_postcode(addr, str(row.get("Postcode", "") or ""))
-        records.append({
-            "Reference": str(row.get("Reference", "") or "").strip(),
-            "Site Address": addr,
-            "Postcode": pc,
-            "Council": str(row.get("Council", "") or "").strip(),
-            "Description": str(row.get("Description", "") or "").strip(),
-            "Trade Categories": str(row.get("Trade Categories", "") or "").strip(),
-            "Est. Value (£)": float(row.get("Est. Value (£)", row.get("Est. Guide Value (£)", 0)) or 0),
-        })
-    return records
-
-
-def create_mail_order_and_checkout(
+def _create_stripe_letter_checkout(
     user_email: str,
-    selected_leads: pd.DataFrame,
+    order_id: int,
+    letter_count: int,
+    price_gbp: float,
+    success_url: str,
+    cancel_url: str,
+) -> Tuple[Optional[str], Optional[str], str]:
+    stripe_key = _get_secret("STRIPE_SECRET_KEY", "")
+    if not stripe_key:
+        return None, None, "STRIPE_SECRET_KEY is not configured in Streamlit Secrets."
+
+    amount_pence = int(round(price_gbp * 100))
+    sep = "&" if "?" in success_url else "?"
+    wired_success = f"{success_url}{sep}mail_order_id={order_id}&session_id={{CHECKOUT_SESSION_ID}}"
+
+    try:
+        resp = requests.post(
+            "https://api.stripe.com/v1/checkout/sessions",
+            headers={"Authorization": f"Bearer {stripe_key}"},
+            data={
+                "mode": "payment",
+                "customer_email": user_email,
+                "success_url": wired_success,
+                "cancel_url": cancel_url,
+                "line_items[0][price_data][currency]": "gbp",
+                "line_items[0][price_data][product_data][name]": f"SiteRadar Direct Mail ({letter_count} Homeowner {'Letter' if letter_count == 1 else 'Letters'})",
+                "line_items[0][price_data][product_data][description]": "Printed & posted via Royal Mail / Stannp (£1.25 per letter)",
+                "line_items[0][price_data][unit_amount]": str(amount_pence),
+                "line_items[0][quantity]": "1",
+                "metadata[order_id]": str(order_id),
+                "metadata[user_email]": user_email,
+                "metadata[letter_count]": str(letter_count),
+            },
+            timeout=20,
+        )
+        data = resp.json()
+        if resp.status_code in (200, 201) and data.get("url"):
+            return data.get("id"), data.get("url"), ""
+        err_msg = data.get("error", {}).get("message", resp.text)
+        return None, None, f"Stripe checkout error: {err_msg}"
+    except Exception as exc:
+        return None, None, f"Stripe request failed: {exc}"
+
+
+def _verify_stripe_session_paid(session_id: str) -> Tuple[bool, str]:
+    stripe_key = _get_secret("STRIPE_SECRET_KEY", "")
+    if not stripe_key or not session_id:
+        return False, "Missing Stripe key or session ID."
+    try:
+        resp = requests.get(
+            f"https://api.stripe.com/v1/checkout/sessions/{session_id}",
+            headers={"Authorization": f"Bearer {stripe_key}"},
+            timeout=15,
+        )
+        if resp.status_code != 200:
+            return False, f"Stripe verification failed ({resp.status_code})."
+        data = resp.json()
+        paid = data.get("payment_status") == "paid" or data.get("status") == "complete"
+        return paid, "" if paid else f"Payment status is '{data.get('payment_status')}'."
+    except Exception as exc:
+        return False, f"Stripe verification error: {exc}"
+
+
+def _dispatch_letters_via_stannp(
+    leads_payload: List[Dict[str, str]],
     builder_company: str,
     builder_phone: str,
     builder_email: str,
-) -> tuple[bool, str, str | None]:
-    """
-    Creates an order in direct_mail_orders and returns a Stripe Checkout URL
-    so payment is collected before letters are sent via Stannp.
-    """
+) -> Tuple[bool, str, str]:
+    stannp_key = _get_secret("STANNP_API_KEY", "")
+    test_mode = _get_secret("STANNP_TEST_MODE", "false").lower() in ("1", "true", "yes")
+
+    if not stannp_key:
+        return False, "", "STANNP_API_KEY is not configured in Streamlit Secrets."
+
+    batch_ids: List[str] = []
+    errors: List[str] = []
+
+    for item in leads_payload:
+        addr_parts = _split_uk_address(item.get("address", ""), item.get("postcode", ""))
+        letter_html = _build_letter_html(
+            builder_company=builder_company,
+            builder_phone=builder_phone,
+            builder_email=builder_email,
+            addr_raw=item.get("address", ""),
+            postcode=addr_parts["postcode"],
+            proposal_raw=item.get("proposal", ""),
+        )
+        payload = {
+            "recipient[name]": "The Homeowner",
+            "recipient[address1]": addr_parts["address1"],
+            "recipient[address2]": addr_parts["address2"],
+            "recipient[town]": addr_parts["town"],
+            "recipient[postcode]": addr_parts["postcode"],
+            "recipient[country]": "GB",
+            "html": letter_html,
+            "test": "true" if test_mode else "false",
+        }
+        try:
+            resp = requests.post(
+                STANNP_ENDPOINT,
+                auth=(stannp_key, ""),
+                data=payload,
+                timeout=20,
+            )
+            res_json = resp.json() if resp.content else {}
+            if resp.status_code in (200, 201) and (res_json.get("success") is True or "data" in res_json):
+                jid = str(res_json.get("data", {}).get("id") or res_json.get("id") or "queued")
+                batch_ids.append(jid)
+            else:
+                errors.append(f"{item.get('ref', 'Lead')}: {res_json.get('error') or resp.text}")
+        except Exception as exc:
+            errors.append(f"{item.get('ref', 'Lead')}: {exc}")
+
+    if batch_ids and not errors:
+        return True, ",".join(batch_ids), f"Dispatched {len(batch_ids)} letter(s) via Stannp."
+    if batch_ids and errors:
+        return True, ",".join(batch_ids), f"Dispatched {len(batch_ids)} with {len(errors)} warning(s): {'; '.join(errors)}"
+    return False, "", f"Stannp dispatch failed: {'; '.join(errors)}"
+
+
+def _create_mail_order(
+    user_email: str,
+    builder_company: str,
+    builder_phone: str,
+    builder_email: str,
+    leads_payload: List[Dict[str, str]],
+) -> int:
     init_upgrades_db()
-    stripe_key = _get_stripe_key()
-    app_url = _get_secret("APP_URL", "https://siteradar-uk.streamlit.app/").rstrip("/")
-
-    batch_records = _serialize_leads_batch(selected_leads)
-    letter_count = len(batch_records)
-    if letter_count == 0:
-        return False, "No leads selected to post.", None
-
-    price_gbp = calculate_mail_bundle_price(letter_count)
-    amount_pence = int(round(price_gbp * 100))
-    refs = ",".join([r["Reference"] for r in batch_records if r["Reference"]]) or "BATCH"
-    now_iso = datetime.utcnow().isoformat()
+    now_iso = datetime.utcnow().isoformat(timespec="seconds")
+    letter_count = len(leads_payload)
+    price_gbp = round(letter_count * PRICE_PER_LETTER_GBP, 2)
+    lead_refs = ", ".join([x.get("ref", "") for x in leads_payload if x.get("ref")])
 
     conn = _get_db_connection()
     try:
         cur = conn.cursor()
-        if _uses_postgres():
+        if conn.is_postgres:
             cur.execute(
                 """
                 INSERT INTO direct_mail_orders
@@ -657,18 +823,19 @@ def create_mail_order_and_checkout(
                 RETURNING id
                 """,
                 (
-                    user_email.lower().strip(),
+                    user_email.strip().lower(),
                     builder_company.strip(),
                     builder_phone.strip(),
                     builder_email.strip(),
-                    json.dumps(batch_records),
-                    refs,
+                    json.dumps(leads_payload),
+                    lead_refs,
                     letter_count,
                     price_gbp,
                     now_iso,
                 ),
             )
-            order_id = cur.fetchone()[0]
+            row = cur.fetchone()
+            order_id = int(row[0]) if row else 0
         else:
             cur.execute(
                 """
@@ -677,578 +844,608 @@ def create_mail_order_and_checkout(
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'stannp', 'Awaiting Payment', ?)
                 """,
                 (
-                    user_email.lower().strip(),
+                    user_email.strip().lower(),
                     builder_company.strip(),
                     builder_phone.strip(),
                     builder_email.strip(),
-                    json.dumps(batch_records),
-                    refs,
+                    json.dumps(leads_payload),
+                    lead_refs,
                     letter_count,
                     price_gbp,
                     now_iso,
                 ),
             )
-            order_id = cur.execute("SELECT last_insert_rowid()").fetchone()[0]
+            order_id = int(cur.lastrowid or 0)
         conn.commit()
+        return order_id
     finally:
         conn.close()
 
-    if not HAS_STRIPE or not stripe_key:
-        return (
-            False,
-            "STRIPE_SECRET_KEY / STRIPE_API_KEY is not configured yet. Add it to Streamlit Secrets so customers can pay before dispatch.",
-            None,
-        )
 
-    stripe.api_key = stripe_key
-    sep = "&" if "?" in app_url else "?"
-    success_url = f"{app_url}{sep}mail_order_id={order_id}&mail_session_id={{CHECKOUT_SESSION_ID}}"
-    cancel_url = f"{app_url}{sep}mail_cancelled=1"
-
-    try:
-        session = stripe.checkout.Session.create(
-            mode="payment",
-            customer_email=builder_email.strip() or user_email.strip(),
-            line_items=[
-                {
-                    "price_data": {
-                        "currency": "gbp",
-                        "product_data": {
-                            "name": f"SiteRadar Royal Mail Letter Bundle ({letter_count} Letters)",
-                            "description": f"Printed A4 homeowner letters & Royal Mail postage for {builder_company.strip()}",
-                            "tax_code": "txcd_10000000",
-                        },
-                        "unit_amount": amount_pence,
-                    },
-                    "quantity": 1,
-                }
-            ],
-            metadata={
-                "mail_order_id": str(order_id),
-                "user_email": user_email.lower().strip(),
-                "letter_count": str(letter_count),
-            },
-            success_url=success_url,
-            cancel_url=cancel_url,
-        )
-    except Exception as exc:
-        return False, f"Stripe Checkout error: {exc}", None
-
+def _get_mail_order(order_id: int) -> Optional[Dict[str, Any]]:
+    init_upgrades_db()
     conn = _get_db_connection()
     try:
-        conn.execute(
-            "UPDATE direct_mail_orders SET stripe_session_id = ? WHERE id = ?",
-            (session.id, order_id),
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT id, user_email, builder_company, builder_phone, builder_email, leads_json,
+                   letter_count, price_gbp, provider_batch_id, stripe_session_id, status
+            FROM direct_mail_orders
+            WHERE id = ?
+            """,
+            (order_id,),
+        )
+        r = cur.fetchone()
+        if not r:
+            return None
+        if isinstance(r, sqlite3.Row):
+            return dict(r)
+        return {
+            "id": r[0],
+            "user_email": r[1],
+            "builder_company": r[2],
+            "builder_phone": r[3],
+            "builder_email": r[4],
+            "leads_json": r[5],
+            "letter_count": r[6],
+            "price_gbp": r[7],
+            "provider_batch_id": r[8],
+            "stripe_session_id": r[9],
+            "status": r[10],
+        }
+    finally:
+        conn.close()
+
+
+def _update_mail_order(order_id: int, status: str, batch_id: str = "", stripe_session_id: str = ""):
+    init_upgrades_db()
+    conn = _get_db_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            UPDATE direct_mail_orders
+            SET status = ?,
+                provider_batch_id = CASE WHEN ? != '' THEN ? ELSE provider_batch_id END,
+                stripe_session_id = CASE WHEN ? != '' THEN ? ELSE stripe_session_id END
+            WHERE id = ?
+            """,
+            (status, batch_id, batch_id, stripe_session_id, stripe_session_id, order_id),
         )
         conn.commit()
     finally:
         conn.close()
 
-    return True, "Checkout ready — click below to complete payment and dispatch letters.", session.url
 
-
-def dispatch_stannp_letters_for_records(
-    user_email: str,
-    records: list[dict],
-    builder_company: str,
-    builder_phone: str,
-    builder_email: str,
-    order_id: int | None = None,
-) -> tuple[bool, str]:
-    """Dispatches physical letters via Stannp UK API for verified paid orders."""
-    init_upgrades_db()
-    api_key = _get_secret("STANNP_API_KEY", "")
-    letter_count = len(records)
-    price_gbp = calculate_mail_bundle_price(letter_count)
-    refs = ",".join([r.get("Reference", "") for r in records if r.get("Reference")]) or "BATCH"
-
-    if not api_key:
-        msg = (
-            f"Payment received for {letter_count} letters (£{price_gbp:.2f}), "
-            "but STANNP_API_KEY is not set yet—order is marked Paid & Ready to Post."
-        )
-        if order_id is not None:
-            conn = _get_db_connection()
-            try:
-                conn.execute(
-                    "UPDATE direct_mail_orders SET status = ? WHERE id = ?",
-                    ("Paid — Awaiting STANNP_API_KEY", order_id),
-                )
-                conn.commit()
-            finally:
-                conn.close()
-        return False, msg
-
-    sent_ok = 0
-    errors = []
-    today_str = datetime.now().strftime("%d %B %Y")
-
-    for rec in records:
-        addr_raw = str(rec.get("Site Address", "") or "").strip()
-        postcode = _extract_uk_postcode(addr_raw, str(rec.get("Postcode", "") or ""))
-        if not addr_raw or not postcode:
-            errors.append(f"{rec.get('Reference', 'Lead')}: missing street address or UK postcode")
-            continue
-
-        addr1, addr2 = _split_address_lines(addr_raw, postcode)
-        proposal_raw = str(rec.get("Description") or rec.get("Trade Categories") or "your planned building project").strip()
-
-        letter_html = _build_letter_html(
-            builder_company=builder_company,
-            builder_phone=builder_phone,
-            builder_email=builder_email,
-            addr_raw=addr_raw,
-            postcode=postcode,
-            proposal_raw=proposal_raw,
-            date_str=today_str,
-        )
-
-        payload = _build_stannp_payload(
-            addr1=addr1,
-            addr2=addr2,
-            postcode=postcode,
-            letter_html=letter_html,
-            test_mode=False,
-        )
-
-        try:
-            resp = requests.post(
-                "https://api-eu1.stannp.com/v1/letters/create",
-                auth=(api_key, ""),
-                data=payload,
-                timeout=20,
-            )
-            if resp.status_code in (200, 201):
-                sent_ok += 1
-                upsert_crm_lead(
-                    user_email=user_email,
-                    lead_ref=str(rec.get("Reference", "") or f"LEAD-{sent_ok}"),
-                    site_address=addr_raw,
-                    council=str(rec.get("Council", "") or ""),
-                    est_value=float(rec.get("Est. Value (£)", 0) or 0),
-                    status="Letter Sent",
-                    notes=f"Royal Mail letter dispatched via SiteRadar (£{price_gbp:.2f} bundle)",
-                )
-            else:
-                errors.append(f"{rec.get('Reference', addr_raw)}: HTTP {resp.status_code} ({resp.text[:120]})")
-        except Exception as exc:
-            errors.append(f"{rec.get('Reference', addr_raw)}: {exc}")
-
-    status_label = f"Dispatched ({sent_ok}/{letter_count})" if sent_ok > 0 else "Paid — Dispatch Failed"
-    batch_id = f"STANNP-{datetime.utcnow().strftime('%Y%m%d%H%M%S')}"
-
-    if order_id is not None:
-        conn = _get_db_connection()
-        try:
-            conn.execute(
-                "UPDATE direct_mail_orders SET provider_batch_id = ?, status = ? WHERE id = ?",
-                (batch_id, status_label, order_id),
-            )
-            conn.commit()
-        finally:
-            conn.close()
-    else:
-        conn = _get_db_connection()
-        try:
-            conn.execute(
-                """
-                INSERT INTO direct_mail_orders
-                    (user_email, builder_company, builder_phone, builder_email, leads_json, lead_refs, letter_count, price_gbp, provider, provider_batch_id, status, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'stannp', ?, ?, ?)
-                """,
-                (
-                    user_email.lower().strip(),
-                    builder_company.strip(),
-                    builder_phone.strip(),
-                    builder_email.strip(),
-                    json.dumps(records),
-                    refs,
-                    letter_count,
-                    price_gbp,
-                    batch_id,
-                    status_label,
-                    datetime.utcnow().isoformat(),
-                ),
-            )
-            conn.commit()
-        finally:
-            conn.close()
-
-    summary = f"Dispatched {sent_ok}/{letter_count} physical letters via Royal Mail (£{price_gbp:.2f})."
-    if errors:
-        summary += " Issues: " + "; ".join(errors[:3])
-    return sent_ok > 0, summary
-
-
-def handle_paid_mail_redirect():
-    """Verifies Stripe Checkout session on redirect and dispatches paid letter orders once."""
-    init_upgrades_db()
+def _process_stripe_mail_return_if_any():
     qp = st.query_params
-    order_id_raw = qp.get("mail_order_id")
-    session_id = qp.get("mail_session_id")
+    raw_order_id = qp.get("mail_order_id")
+    raw_session_id = qp.get("session_id")
+    if isinstance(raw_order_id, list):
+        raw_order_id = raw_order_id[0] if raw_order_id else None
+    if isinstance(raw_session_id, list):
+        raw_session_id = raw_session_id[0] if raw_session_id else None
 
-    if qp.get("mail_cancelled"):
-        st.info("Letter bundle checkout was cancelled — no charge was made.")
-
-    if not order_id_raw or not session_id:
+    if not raw_order_id:
         return
 
     try:
-        order_id = int(order_id_raw)
+        order_id = int(raw_order_id)
     except ValueError:
         return
 
-    stripe_key = _get_stripe_key()
-    if not HAS_STRIPE or not stripe_key:
-        st.warning("Stripe key missing; could not verify mail order payment automatically.")
+    order = _get_mail_order(order_id)
+    if not order:
+        st.warning(f"Direct mail order #{order_id} was not found.")
         return
 
-    conn = _get_db_connection()
-    try:
-        row = conn.execute(
-            """
-            SELECT user_email, builder_company, builder_phone, builder_email, leads_json, status
-            FROM direct_mail_orders WHERE id = ?
-            """,
-            (order_id,),
-        ).fetchone()
-    finally:
-        conn.close()
-
-    if not row:
-        return
-
-    user_email, b_company, b_phone, b_email, leads_json_str, current_status = row
-    if str(current_status).startswith("Dispatched"):
-        st.success(f"Order #{order_id} already processed: {current_status}")
-        return
-
-    stripe.api_key = stripe_key
-    try:
-        session = stripe.checkout.Session.retrieve(session_id)
-    except Exception as exc:
-        st.error(f"Could not verify Stripe payment session: {exc}")
-        return
-
-    if getattr(session, "payment_status", "") != "paid":
-        st.warning("Stripe payment has not completed yet.")
-        return
-
-    conn = _get_db_connection()
-    try:
-        conn.execute(
-            "UPDATE direct_mail_orders SET status = 'Paid', stripe_session_id = ? WHERE id = ?",
-            (session_id, order_id),
+    if order.get("status") == "Dispatched":
+        st.success(
+            f"Direct mail order #{order_id} ({order.get('letter_count')} letters) was already paid and dispatched "
+            f"(Stannp ID: {order.get('provider_batch_id')})."
         )
-        conn.commit()
-    finally:
-        conn.close()
+        return
+
+    session_to_check = str(raw_session_id or order.get("stripe_session_id") or "").strip()
+    paid, reason = _verify_stripe_session_paid(session_to_check)
+    if not paid:
+        st.warning(f"Payment not yet confirmed for mail order #{order_id}: {reason}")
+        return
 
     try:
-        records = json.loads(leads_json_str or "[]")
+        leads_payload = json.loads(order.get("leads_json") or "[]")
     except Exception:
-        records = []
+        leads_payload = []
 
-    ok, msg = dispatch_stannp_letters_for_records(
-        user_email=user_email,
-        records=records,
-        builder_company=b_company or "",
-        builder_phone=b_phone or "",
-        builder_email=b_email or user_email,
-        order_id=order_id,
+    ok, batch_ids, msg = _dispatch_letters_via_stannp(
+        leads_payload=leads_payload,
+        builder_company=order.get("builder_company") or "Local Building Specialist",
+        builder_phone=order.get("builder_phone") or "",
+        builder_email=order.get("builder_email") or order.get("user_email") or "",
     )
     if ok:
-        st.success(msg)
+        _update_mail_order(order_id, "Dispatched", batch_id=batch_ids, stripe_session_id=session_to_check)
+        st.success(f"Payment verified! {msg} (Order #{order_id})")
     else:
-        st.warning(msg)
+        _update_mail_order(order_id, "Paid - Dispatch Pending", stripe_session_id=session_to_check)
+        st.error(f"Payment succeeded for order #{order_id}, but Stannp dispatch needs attention: {msg}")
 
 
 # ==============================================================================
-# 5. BUILT-IN LEAD CRM & FOLLOW-UP TRACKER
+# MAIN UPGRADES UI PANEL
 # ==============================================================================
-CRM_STAGES = ["New", "Letter Sent", "Quoted", "Won", "Archived"]
-
-
-def upsert_crm_lead(
-    user_email: str,
-    lead_ref: str,
-    site_address: str,
-    council: str,
-    est_value: float,
-    status: str,
-    notes: str = "",
-    follow_up_date: str = "",
-):
+def render_upgrades_panel(df: pd.DataFrame, user_email: str, noise_removed: int = 0):
     init_upgrades_db()
-    conn = _get_db_connection()
-    try:
-        conn.execute(
-            """
-            INSERT INTO lead_crm (user_email, lead_ref, site_address, council, est_value, status, notes, follow_up_date, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(user_email, lead_ref) DO UPDATE SET
-                status=excluded.status,
-                notes=excluded.notes,
-                follow_up_date=excluded.follow_up_date,
-                updated_at=excluded.updated_at
-            """,
-            (
-                user_email.lower().strip(),
-                lead_ref.strip(),
-                site_address,
-                council,
-                float(est_value or 0),
-                status,
-                notes,
-                follow_up_date,
-                datetime.utcnow().isoformat(),
-            ),
-        )
-        conn.commit()
-    finally:
-        conn.close()
 
-
-def get_user_crm_df(user_email: str) -> pd.DataFrame:
-    init_upgrades_db()
-    return _read_sql_df(
-        'SELECT lead_ref AS "Reference", site_address AS "Address", council AS "Council", est_value AS "Est. Value (£)", status AS "Stage", follow_up_date AS "Follow-Up", notes AS "Notes", updated_at AS "Updated" FROM lead_crm WHERE user_email = ? ORDER BY updated_at DESC',
-        (user_email.lower().strip(),),
-    )
-
-
-# ==============================================================================
-# UNIFIED NON-INTRUSIVE UI PANEL
-# ==============================================================================
-def render_upgrades_panel(leads_df: pd.DataFrame, user_email: str = "member@siteradar.co.uk", noise_removed: int = 0):
-    init_upgrades_db()
-    handle_paid_mail_redirect()
+    clean_email = (user_email or "").strip().lower()
+    if "@" not in clean_email:
+        clean_email = "member@siteradar.co.uk"
 
     st.markdown("---")
-    st.subheader("Pro Growth & Pipeline Suite")
+    st.markdown("### 🚀 SiteRadar Pro Growth & Pipeline Suite")
+    st.caption(
+        f"Active workspace: **{clean_email}** • "
+        f"Noise & duplicate filter removed **{noise_removed}** non-build/duplicate records."
+    )
 
-    if noise_removed > 0:
-        st.caption(f"Data Accuracy Filter Active: Automatically removed {noise_removed} non-building applications (signage, tree works, condition discharges).")
+    _process_stripe_mail_return_if_any()
 
-    tab_crm, tab_mail, tab_arch, tab_alerts = st.tabs([
-        "📋 Lead CRM & Follow-Ups",
-        "✉️ 1-Click Direct Mail (Print & Post)",
-        "🏛️ Enriched Architect Contacts",
-        "🔔 Email & WhatsApp Alerts",
+    if df is None or df.empty:
+        st.info("No leads available in the current filter view for CRM, Alerts, Architect CRM, or Direct Mail.")
+        return
+
+    ref_col = _find_col(df, ["reference", "ref", "application_reference", "id"])
+    addr_col = _find_col(df, ["address", "site_address", "location", "property"])
+    council_col = _find_col(df, ["council", "authority", "lpa", "area"])
+    val_col = _find_col(df, ["est_value", "estimated_value", "value", "guide_value", "est. guide value (£)"])
+    desc_col = _find_col(df, ["description", "proposal", "details", "summary"])
+    agent_col = _find_col(df, ["agent", "architect", "applicant_agent", "agent_name", "architect / agent"])
+    postcode_col = _find_col(df, ["postcode", "post_code", "zip"])
+
+    crm_map = load_crm_map(clean_email)
+    arch_map = load_architect_directory()
+
+    tab_crm, tab_alerts, tab_arch, tab_mail = st.tabs([
+        "📊 Lead CRM & Pipeline",
+        "🔔 Instant & Daily Alerts",
+        "🏛️ Architect CRM",
+        "✉️ 1-Click Direct Mail (£1.25/letter)",
     ])
 
+    # --------------------------------------------------------------------------
+    # TAB 1: LEAD CRM & PIPELINE TRACKER
+    # --------------------------------------------------------------------------
     with tab_crm:
-        crm_df = get_user_crm_df(user_email)
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Tracked Leads", len(crm_df))
-        c2.metric("Letters Sent", int((crm_df["Stage"] == "Letter Sent").sum()) if not crm_df.empty else 0)
-        c3.metric("Quoted", int((crm_df["Stage"] == "Quoted").sum()) if not crm_df.empty else 0)
-        won_val = crm_df.loc[crm_df["Stage"] == "Won", "Est. Value (£)"].sum() if not crm_df.empty else 0
-        c4.metric("Won Pipeline (£)", f"£{won_val:,.0f}")
+        st.markdown("#### Track Quotes, Site Visits & Won Tenders")
+        st.caption("Update statuses, notes, and follow-up dates—saved automatically to your workspace.")
 
-        if not leads_df.empty and "Reference" in leads_df.columns:
-            with st.form("crm_quick_update"):
-                col_a, col_b, col_c = st.columns([2, 1, 1])
-                lead_options = [
-                    f"{r['Reference']} — {r.get('Site Address', '')}"
-                    for _, r in leads_df.head(100).iterrows()
-                ]
-                chosen = col_a.selectbox("Select Live Lead to Track", lead_options)
-                new_stage = col_b.selectbox("Pipeline Stage", CRM_STAGES, index=1)
-                follow_up = col_c.date_input("Follow-Up Date")
-                notes = st.text_input("Site / Quote Notes", placeholder="e.g., Dropped letter through door, homeowner wants rear extension quote next week")
-                if st.form_submit_button("Save to Pipeline"):
-                    chosen_ref = chosen.split(" — ")[0].strip()
-                    matched_row = leads_df[leads_df["Reference"].astype(str) == chosen_ref].iloc[0]
-                    est_val = matched_row.get("Est. Value (£)", matched_row.get("Est. Guide Value (£)", 0))
-                    upsert_crm_lead(
-                        user_email=user_email,
-                        lead_ref=chosen_ref,
-                        site_address=str(matched_row.get("Site Address", "")),
-                        council=str(matched_row.get("Council", "")),
-                        est_value=float(est_val or 0),
-                        status=new_stage,
-                        notes=notes,
-                        follow_up_date=str(follow_up),
-                    )
-                    st.success(f"Updated {chosen_ref} → {new_stage}")
-                    st.rerun()
+        # Pipeline summary strip
+        all_crm_vals = list(crm_map.values())
+        won_val = sum(float(x.get("est_value") or 0) for x in all_crm_vals if x.get("status") == "Won")
+        quoted_val = sum(float(x.get("est_value") or 0) for x in all_crm_vals if x.get("status") in ("Quote Sent", "Won"))
+        won_cnt = sum(1 for x in all_crm_vals if x.get("status") == "Won")
+        quote_cnt = sum(1 for x in all_crm_vals if x.get("status") == "Quote Sent")
 
-        if not crm_df.empty:
-            stage_filter = st.multiselect("Filter Pipeline Stages", CRM_STAGES, default=["Letter Sent", "Quoted", "Won"])
-            filtered_crm = crm_df[crm_df["Stage"].isin(stage_filter)] if stage_filter else crm_df
-            st.dataframe(filtered_crm, use_container_width=True, hide_index=True)
-        else:
-            st.info("No leads in your tracker yet — pick any lead above to mark it as Letter Sent, Quoted, Won, or Archived.")
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric("Tracked Leads", f"{len(all_crm_vals)}")
+        k2.metric("Quotes Sent", f"{quote_cnt}")
+        k3.metric("Tenders Won", f"{won_cnt}")
+        k4.metric("Quoted / Won Pipeline", f"£{quoted_val:,.0f}" + (f" (£{won_val:,.0f} won)" if won_val else ""))
 
-    with tab_mail:
-        st.markdown("**Skip printing, stuffing envelopes, and buying stamps.** Tick up to 20 specific sites below and dispatch physical A4 homeowner letters via Royal Mail after Stripe checkout.")
-        if not leads_df.empty and "Reference" in leads_df.columns:
-            col1, col2, col3 = st.columns(3)
-            b_company = col1.text_input("Your Building Company Name", placeholder="Cambridge Extensions Ltd")
-            b_phone = col2.text_input("Your Contact Number", placeholder="07700 900123")
-            b_email = col3.text_input("Your Reply Email", value=user_email)
-
-            search_q = st.text_input("Filter Sites by Postcode or Street", placeholder="e.g. CB1, High Street, Extension")
-            filtered_mail_df = leads_df.copy()
-            if search_q.strip():
-                q_low = search_q.strip().lower()
-                mask = filtered_mail_df.apply(
-                    lambda r: q_low in " ".join([
-                        str(r.get("Reference", "")),
-                        str(r.get("Site Address", "")),
-                        str(r.get("Postcode", "")),
-                        str(r.get("Description", "")),
-                        str(r.get("Trade Categories", "")),
-                    ]).lower(),
-                    axis=1,
-                )
-                filtered_mail_df = filtered_mail_df[mask]
-
-            selectable_df = filtered_mail_df.head(50).copy().reset_index(drop=True)
-            if selectable_df.empty:
-                st.info("No matching sites for that filter.")
-            else:
-                val_col = "Est. Guide Value (£)" if "Est. Guide Value (£)" in selectable_df.columns else "Est. Value (£)"
-                detected_pcs = [
-                    _extract_uk_postcode(str(r.get("Site Address", "")), str(r.get("Postcode", "")))
-                    for _, r in selectable_df.iterrows()
-                ]
-                picker_view = pd.DataFrame({
-                    "Send": [False] * len(selectable_df),
-                    "Reference": selectable_df["Reference"].astype(str),
-                    "Site Address": selectable_df.get("Site Address", "").astype(str),
-                    "Postcode": detected_pcs,
-                    "Trade Categories": selectable_df.get("Trade Categories", "").astype(str),
-                    "Est. Value (£)": selectable_df[val_col] if val_col in selectable_df.columns else 0,
-                })
-
-                st.caption("Tick the sites you want to post letters to (maximum 20 per batch):")
-                edited_picker = st.data_editor(
-                    picker_view,
-                    use_container_width=True,
-                    hide_index=True,
-                    column_config={
-                        "Send": st.column_config.CheckboxColumn("Send Letter", default=False),
-                        "Est. Value (£)": st.column_config.NumberColumn(format="£%d"),
-                    },
-                    disabled=["Reference", "Site Address", "Postcode", "Trade Categories", "Est. Value (£)"],
-                    key="direct_mail_site_picker",
-                )
-
-                chosen_indices = edited_picker.index[edited_picker["Send"] == True].tolist()
-                selected_count = len(chosen_indices)
-
-                if selected_count > 20:
-                    st.error(f"You selected {selected_count} sites. Untick {selected_count - 20} site(s) — maximum 20 letters per batch.")
-                elif selected_count > 0:
-                    bundle_price = calculate_mail_bundle_price(selected_count)
-                    chosen_leads_df = selectable_df.loc[chosen_indices]
-                    missing_pc = [
-                        str(r.get("Reference", "Lead"))
-                        for _, r in chosen_leads_df.iterrows()
-                        if not _extract_uk_postcode(str(r.get("Site Address", "")), str(r.get("Postcode", "")))
-                    ]
-                    if missing_pc:
-                        st.warning(f"Warning: Missing UK postcode on {', '.join(missing_pc[:5])} — Stannp requires a valid postcode to post.")
-
-                    with st.expander("Preview Homeowner Letter"):
-                        sample_row = chosen_leads_df.iloc[0]
-                        sample_addr = str(sample_row.get("Site Address", ""))
-                        sample_pc = _extract_uk_postcode(sample_addr, str(sample_row.get("Postcode", "")))
-                        sample_prop = str(sample_row.get("Description") or sample_row.get("Trade Categories") or "your planned building project")
-                        st.markdown(
-                            _build_letter_html(b_company, b_phone, b_email, sample_addr, sample_pc, sample_prop),
-                            unsafe_allow_html=True,
-                        )
-
-                    st.caption(f"Selected: **{selected_count} site(s)** | Bundle Total: **£{bundle_price:.2f}** (£1.25/letter — printing, C5 envelope & Royal Mail postage).")
-                    if st.button(f"Pay £{bundle_price:.2f} & Send {selected_count} Physical Letter(s)", type="primary"):
-                        if not b_company.strip():
-                            st.warning("Enter your building company name first so it prints on the letterhead.")
-                        else:
-                            ok, msg, checkout_url = create_mail_order_and_checkout(
-                                user_email=user_email,
-                                selected_leads=chosen_leads_df,
-                                builder_company=b_company,
-                                builder_phone=b_phone,
-                                builder_email=b_email,
-                            )
-                            if ok and checkout_url:
-                                st.success(msg)
-                                st.link_button("Continue to Stripe Checkout →", checkout_url, type="primary")
-                            else:
-                                st.warning(msg)
-                else:
-                    st.info("Tick at least 1 site in the table above to calculate your bundle price and checkout.")
-
-        orders_df = _read_sql_df(
-            """
-            SELECT id AS "Order #", builder_company AS "Company", letter_count AS "Letters",
-                   price_gbp AS "Total (£)", status AS "Status", created_at AS "Created"
-            FROM direct_mail_orders
-            WHERE user_email = ?
-            ORDER BY id DESC
-            LIMIT 10
-            """,
-            (user_email.lower().strip(),),
+        crm_stage_filter = st.selectbox(
+            "Filter CRM View by Stage",
+            ["All Leads in View", "Tracked Only"] + CRM_STAGES,
+            key="sr_crm_stage_filter",
         )
-        if not orders_df.empty:
-            st.markdown("**Recent Letter Orders**")
-            st.dataframe(orders_df, use_container_width=True, hide_index=True)
 
-    with tab_arch:
-        st.markdown("**Build repeat tender relationships with local architects.** Enrich practices with direct emails, phone numbers, and one-click LinkedIn lookup.")
-        enriched_df = build_enriched_architect_table(leads_df)
-        if not enriched_df.empty:
-            st.dataframe(
-                enriched_df,
-                use_container_width=True,
+        rows_for_editor = []
+        for idx, r in df.head(100).iterrows():
+            raw_ref = str(r[ref_col]).strip() if ref_col and pd.notna(r[ref_col]) else f"ROW-{idx}"
+            raw_addr = str(r[addr_col]).strip() if addr_col and pd.notna(r[addr_col]) else ""
+            raw_council = str(r[council_col]).strip() if council_col and pd.notna(r[council_col]) else ""
+            raw_val = 0.0
+            if val_col and pd.notna(r[val_col]):
+                num_str = re.sub(r"[^\d.]", "", str(r[val_col]))
+                raw_val = float(num_str) if num_str else 0.0
+
+            saved = crm_map.get(raw_ref, {})
+            stage_val = saved.get("status", "New")
+            if stage_val not in CRM_STAGES:
+                stage_val = "New"
+
+            if crm_stage_filter == "Tracked Only" and raw_ref not in crm_map:
+                continue
+            if crm_stage_filter in CRM_STAGES and stage_val != crm_stage_filter:
+                continue
+
+            rows_for_editor.append({
+                "Reference": raw_ref,
+                "Address": raw_addr,
+                "Council": raw_council,
+                "Est. Value (£)": saved.get("est_value", raw_val),
+                "CRM Status": stage_val,
+                "Follow-Up Date": saved.get("follow_up_date", ""),
+                "Notes": saved.get("notes", ""),
+            })
+
+        if not rows_for_editor:
+            st.info("No leads match the selected CRM filter in this view.")
+        else:
+            crm_df = pd.DataFrame(rows_for_editor)
+            edited_crm = st.data_editor(
+                crm_df,
                 hide_index=True,
+                use_container_width=True,
+                key="sr_crm_editor",
                 column_config={
-                    "LinkedIn Profile": st.column_config.LinkColumn("LinkedIn", display_text="Open LinkedIn"),
-                    "Pipeline_GBP": st.column_config.NumberColumn("Pipeline (£)", format="£%d"),
+                    "Reference": st.column_config.TextColumn(disabled=True),
+                    "Address": st.column_config.TextColumn(disabled=True),
+                    "Council": st.column_config.TextColumn(disabled=True),
+                    "Est. Value (£)": st.column_config.NumberColumn(format="£%.0f"),
+                    "CRM Status": st.column_config.SelectboxColumn(options=CRM_STAGES, required=True),
+                    "Follow-Up Date": st.column_config.TextColumn(help="YYYY-MM-DD"),
+                    "Notes": st.column_config.TextColumn(),
                 },
             )
-            with st.expander("Update / Enrich Architect Contact Details"):
-                with st.form("enrich_arch_form"):
-                    sel_agent = st.selectbox("Architect / Planning Agent", enriched_df["Architect / Agent"].tolist())
-                    e_col1, e_col2 = st.columns(2)
-                    a_email = e_col1.text_input("Direct Email")
-                    a_phone = e_col2.text_input("Direct Phone")
-                    a_li = st.text_input("LinkedIn URL (optional)")
-                    if st.form_submit_button("Save Contact"):
-                        upsert_architect_contact(sel_agent, a_email, a_phone, linkedin_url=a_li)
-                        st.success(f"Saved contact details for {sel_agent}")
-                        st.rerun()
-        else:
-            st.info("No architect/agent column found in current filter view.")
 
+            if st.button("💾 Save CRM Changes", type="primary", key="sr_save_crm_btn"):
+                saved_count = 0
+                for _, erow in edited_crm.iterrows():
+                    upsert_crm_record(
+                        user_email=clean_email,
+                        lead_ref=erow["Reference"],
+                        site_address=erow["Address"],
+                        council=erow["Council"],
+                        est_value=float(erow["Est. Value (£)"] or 0.0),
+                        status=erow["CRM Status"],
+                        notes=erow["Notes"],
+                        follow_up_date=erow["Follow-Up Date"],
+                    )
+                    saved_count += 1
+                st.success(f"Saved {saved_count} CRM records for {clean_email}.")
+
+    # --------------------------------------------------------------------------
+    # TAB 2: INSTANT & DAILY ALERTS (EMAIL + WHATSAPP)
+    # --------------------------------------------------------------------------
     with tab_alerts:
-        prefs = get_alert_preferences(user_email)
-        with st.form("alert_prefs_form"):
-            a1, a2 = st.columns(2)
-            postcodes_in = a1.text_input("Target Postcodes", value=prefs["postcodes"], placeholder="CB1, CB2, CB3, CB4, PE1")
-            trades_in = a2.text_input("Target Trades", value=prefs["trades"])
-            b1, b2, b3 = st.columns(3)
-            freq_in = b1.selectbox("Digest Frequency", ["Instant (New Approvals)", "Daily", "Weekly"], index=1)
-            wa_in = b2.text_input("WhatsApp Number (+44...)", value=prefs["whatsapp_number"], placeholder="+447700900123")
-            email_on = b3.checkbox("Email Alerts", value=prefs["email_enabled"])
-            wa_on = b3.checkbox("WhatsApp Alerts", value=prefs["whatsapp_enabled"])
+        st.markdown("#### Automated Email & WhatsApp Lead Alerts")
+        st.caption("Configure your postcode/trade watch-list and send an immediate digest preview or test alert.")
 
-            if st.form_submit_button("Save Alert Settings"):
-                save_alert_preferences(user_email, wa_in, postcodes_in, trades_in, freq_in, email_on, wa_on)
+        sub = load_alert_subscription(clean_email)
+        with st.form("sr_alerts_form"):
+            c1, c2 = st.columns(2)
+            with c1:
+                alert_email_enabled = st.checkbox("Enable Email Alerts", value=bool(sub["email_enabled"]))
+                frequency = st.selectbox(
+                    "Alert Frequency",
+                    ["Instant (On New Match)", "Daily", "Weekly"],
+                    index=["Instant (On New Match)", "Daily", "Weekly"].index(sub["frequency"])
+                    if sub["frequency"] in ["Instant (On New Match)", "Daily", "Weekly"]
+                    else 1,
+                )
+                postcodes_input = st.text_input(
+                    "Watched Postcode Prefixes (comma-separated)",
+                    value=sub["postcodes"],
+                    placeholder="e.g. NR7, CB1, IP1, SG3",
+                )
+            with c2:
+                alert_wa_enabled = st.checkbox("Enable WhatsApp Alerts (Twilio)", value=bool(sub["whatsapp_enabled"]))
+                wa_number_input = st.text_input(
+                    "WhatsApp Number (UK or International)",
+                    value=sub["whatsapp_number"],
+                    placeholder="e.g. 07700900123 or +447700900123",
+                )
+                trades_input = st.text_input(
+                    "Watched Trade Keywords (comma-separated)",
+                    value=sub["trades"],
+                    placeholder="e.g. extension, loft, new build",
+                )
+
+            submitted_alert = st.form_submit_button("💾 Save Alert Preferences", type="primary")
+            if submitted_alert:
+                save_alert_subscription(
+                    user_email=clean_email,
+                    whatsapp_number=wa_number_input,
+                    postcodes=postcodes_input,
+                    trades=trades_input,
+                    frequency=frequency,
+                    email_enabled=alert_email_enabled,
+                    whatsapp_enabled=alert_wa_enabled,
+                )
                 st.success("Alert preferences saved.")
+                sub = load_alert_subscription(clean_email)
 
-        if st.button("Send Test Digest Now"):
-            messages = []
-            if prefs["email_enabled"]:
-                ok_e, msg_e = send_approval_digest_email(user_email, leads_df, prefs["postcodes"] or "Your Territory")
-                messages.append(msg_e)
-            if prefs["whatsapp_enabled"] and prefs["whatsapp_number"]:
-                ok_w, msg_w = send_whatsapp_digest(prefs["whatsapp_number"], len(leads_df), prefs["postcodes"] or "Your Territory")
-                messages.append(msg_w)
-            if not messages:
-                ok_e, msg_e = send_approval_digest_email(user_email, leads_df, prefs["postcodes"] or "Your Territory")
-                messages.append(msg_e)
-            st.info(" | ".join(messages))
+        matched_df = df.copy()
+        pc_list = [p.strip().upper() for p in (sub["postcodes"] or "").split(",") if p.strip()]
+        tr_list = [t.strip().lower() for t in (sub["trades"] or "").split(",") if t.strip()]
+
+        if pc_list:
+            def _pc_match(row):
+                blob = " ".join([
+                    str(row[postcode_col] or "") if postcode_col else "",
+                    str(row[addr_col] or "") if addr_col else "",
+                ]).upper()
+                return any(p in blob for p in pc_list)
+
+            matched_df = matched_df[matched_df.apply(_pc_match, axis=1)]
+
+        if tr_list:
+            def _tr_match(row):
+                blob = " ".join([str(v or "") for v in row.values]).lower()
+                return any(t in blob for t in tr_list)
+
+            matched_df = matched_df[matched_df.apply(_tr_match, axis=1)]
+
+        st.info(f"**{len(matched_df)}** leads in the current dataset match your active alert filters.")
+
+        lines = [f"SiteRadar UK Alert Digest ({sub['frequency']}) — {len(matched_df)} matching leads:\n"]
+        for _, r in matched_df.head(10).iterrows():
+            ref_s = r[ref_col] if ref_col else "N/A"
+            addr_s = r[addr_col] if addr_col else "N/A"
+            val_s = r[val_col] if val_col else "N/A"
+            lines.append(f"• [{ref_s}] {addr_s} | Est. Value: {val_s}")
+        digest_text = "\n".join(lines)
+
+        st.text_area("Alert Digest Preview", value=digest_text, height=160, key="sr_digest_preview")
+
+        b_col1, b_col2 = st.columns(2)
+        with b_col1:
+            if st.button("📧 Send Test Email Alert Now", key="sr_send_test_email"):
+                ok_e, msg_e = _send_email_via_smtp(
+                    to_email=clean_email,
+                    subject=f"SiteRadar UK Lead Alert ({len(matched_df)} matches)",
+                    body_text=digest_text,
+                )
+                (st.success if ok_e else st.warning)(msg_e)
+        with b_col2:
+            if st.button("💬 Send Test WhatsApp Alert Now", key="sr_send_test_wa"):
+                target_wa = sub["whatsapp_number"]
+                if not target_wa:
+                    st.warning("Please save a WhatsApp number first.")
+                else:
+                    ok_w, msg_w = _send_whatsapp_via_twilio(
+                        to_number=target_wa,
+                        message_body=digest_text[:1500],
+                    )
+                    (st.success if ok_w else st.warning)(msg_w)
+
+    # --------------------------------------------------------------------------
+    # TAB 3: ARCHITECT & AGENT CRM
+    # --------------------------------------------------------------------------
+    with tab_arch:
+        st.markdown("#### Architect & Planning Agent Directory")
+        st.caption("Build relationships with repeat planning agents submitting high-value jobs in your territory.")
+
+        agents_found: List[str] = []
+        if agent_col:
+            for val in df[agent_col].dropna().astype(str):
+                s = val.strip()
+                if s and s.lower() not in ("nan", "none", "n/a", "homeowner direct") and s not in agents_found:
+                    agents_found.append(s)
+        for k in arch_map.keys():
+            if k not in agents_found:
+                agents_found.append(k)
+
+        if not agents_found:
+            st.info("No named architects or agents were detected in the current leads dataframe.")
+        else:
+            selected_agent = st.selectbox("Select Architect / Agent", agents_found, key="sr_arch_select")
+            existing = arch_map.get(selected_agent, {})
+
+            with st.form("sr_arch_form"):
+                ac1, ac2 = st.columns(2)
+                with ac1:
+                    firm_name = st.text_input("Practice / Firm Name", value=existing.get("firm_name", selected_agent))
+                    email_val = st.text_input("Contact Email", value=existing.get("email", ""))
+                    phone_val = st.text_input("Contact Phone", value=existing.get("phone", ""))
+                with ac2:
+                    website_val = st.text_input("Website URL", value=existing.get("website", ""))
+                    linkedin_val = st.text_input("LinkedIn URL", value=existing.get("linkedin_url", ""))
+
+                if st.form_submit_button("💾 Save Architect Contact", type="primary"):
+                    upsert_architect_contact(
+                        agent_name=selected_agent,
+                        firm_name=firm_name,
+                        email=email_val,
+                        phone=phone_val,
+                        website=website_val,
+                        linkedin_url=linkedin_val,
+                    )
+                    st.success(f"Saved contact details for {selected_agent}.")
+                    arch_map = load_architect_directory()
+
+        if arch_map:
+            st.markdown("##### Saved Architect Contacts")
+            st.dataframe(
+                pd.DataFrame([{"Agent": k, **v} for k, v in arch_map.items()]),
+                hide_index=True,
+                use_container_width=True,
+            )
+
+    # --------------------------------------------------------------------------
+    # TAB 4: 1-CLICK DIRECT MAIL (£1.25/LETTER VIA STRIPE + STANNP)
+    # --------------------------------------------------------------------------
+    with tab_mail:
+        st.markdown("#### 1-Click Physical Homeowner Mail (£1.25 per letter)")
+        st.caption("Select planning leads, preview the tender letter, pay via Stripe, and dispatch physical letters via Stannp.")
+
+        mc1, mc2, mc3 = st.columns(3)
+        with mc1:
+            builder_company = st.text_input(
+                "Your Building Company Name",
+                value=st.session_state.get("sr_client_company", ""),
+                placeholder="e.g. Oak & Beam Builders Ltd",
+                key="sr_mail_company",
+            )
+        with mc2:
+            builder_phone = st.text_input(
+                "Your Phone Number",
+                value=st.session_state.get("sr_client_phone", ""),
+                placeholder="e.g. 07700 900123",
+                key="sr_mail_phone",
+            )
+        with mc3:
+            builder_email = st.text_input(
+                "Reply-To Email",
+                value=clean_email,
+                key="sr_mail_email",
+            )
+
+        mail_rows = []
+        for idx, r in df.head(100).iterrows():
+            raw_ref = str(r[ref_col]).strip() if ref_col and pd.notna(r[ref_col]) else f"LEAD-{idx}"
+            raw_addr = str(r[addr_col]).strip() if addr_col and pd.notna(r[addr_col]) else ""
+            raw_pc = str(r[postcode_col]).strip().upper() if postcode_col and pd.notna(r[postcode_col]) else ""
+            raw_prop = str(r[desc_col]).strip() if desc_col and pd.notna(r[desc_col]) else "planned building works"
+            raw_val = str(r[val_col]).strip() if val_col and pd.notna(r[val_col]) else ""
+
+            mail_rows.append({
+                "Send Letter": False,
+                "Reference": raw_ref,
+                "Address": raw_addr,
+                "Postcode": raw_pc,
+                "Est. Value": raw_val,
+                "Proposal": raw_prop,
+            })
+
+        mail_df = pd.DataFrame(mail_rows)
+
+        # Quick batch selection helpers
+        q1, q2, q3, _ = st.columns([1.0, 1.0, 1.0, 3.0])
+        with q1:
+            if st.button("Select Top 5", key="sr_mail_sel_5", use_container_width=True):
+                mail_df.loc[: min(4, len(mail_df) - 1), "Send Letter"] = True
+                st.session_state["sr_mail_editor"] = mail_df
+        with q2:
+            if st.button("Select Top 10", key="sr_mail_sel_10", use_container_width=True):
+                mail_df.loc[: min(9, len(mail_df) - 1), "Send Letter"] = True
+                st.session_state["sr_mail_editor"] = mail_df
+        with q3:
+            if st.button("Clear All", key="sr_mail_clear", use_container_width=True):
+                mail_df["Send Letter"] = False
+                st.session_state["sr_mail_editor"] = mail_df
+
+        edited_mail = st.data_editor(
+            mail_df,
+            hide_index=True,
+            use_container_width=True,
+            key="sr_mail_editor",
+            column_config={
+                "Send Letter": st.column_config.CheckboxColumn(default=False),
+                "Reference": st.column_config.TextColumn(disabled=True),
+                "Address": st.column_config.TextColumn(disabled=True),
+                "Postcode": st.column_config.TextColumn(disabled=True),
+                "Est. Value": st.column_config.TextColumn(disabled=True),
+                "Proposal": st.column_config.TextColumn(disabled=True),
+            },
+        )
+
+        selected_rows = edited_mail[edited_mail["Send Letter"] == True]
+        selected_count = int(len(selected_rows))
+        total_cost_gbp = round(selected_count * PRICE_PER_LETTER_GBP, 2)
+
+        st.markdown(
+            f"**Selected Letters:** `{selected_count}` &nbsp;|&nbsp; "
+            f"**Rate:** `£{PRICE_PER_LETTER_GBP:.2f}/letter` &nbsp;|&nbsp; "
+            f"**Total:** `£{total_cost_gbp:.2f}`"
+        )
+
+        # Live letter preview for first selected row (or first row in table for instant inspection)
+        preview_source = selected_rows.iloc[0] if selected_count > 0 else (edited_mail.iloc[0] if not edited_mail.empty else None)
+        if preview_source is not None:
+            with st.expander("👁️ Preview Homeowner Tender Letter", expanded=(selected_count > 0)):
+                st.markdown(
+                    _build_letter_html(
+                        builder_company=builder_company,
+                        builder_phone=builder_phone,
+                        builder_email=builder_email,
+                        addr_raw=str(preview_source.get("Address") or ""),
+                        postcode=str(preview_source.get("Postcode") or ""),
+                        proposal_raw=str(preview_source.get("Proposal") or ""),
+                    ),
+                    unsafe_allow_html=True,
+                )
+
+        if selected_count == 0:
+            st.info("Tick one or more rows in **Send Letter** above to generate a Stripe checkout link.")
+        else:
+            leads_payload = [
+                {
+                    "ref": str(r["Reference"]),
+                    "address": str(r["Address"]),
+                    "postcode": str(r["Postcode"]),
+                    "proposal": str(r["Proposal"]),
+                }
+                for _, r in selected_rows.iterrows()
+            ]
+
+            default_app_url = _get_secret("APP_BASE_URL", "")
+            if not default_app_url:
+                default_app_url = "https://siteradar-uk.streamlit.app"
+
+            if st.button(
+                f"💳 Pay £{total_cost_gbp:.2f} via Stripe & Send {selected_count} {'Letter' if selected_count == 1 else 'Letters'}",
+                type="primary",
+                key="sr_pay_and_send_mail_btn",
+            ):
+                if not builder_company.strip():
+                    st.warning("Please enter your building company name before paying.")
+                else:
+                    order_id = _create_mail_order(
+                        user_email=clean_email,
+                        builder_company=builder_company,
+                        builder_phone=builder_phone,
+                        builder_email=builder_email,
+                        leads_payload=leads_payload,
+                    )
+                    sess_id, checkout_url, err = _create_stripe_letter_checkout(
+                        user_email=clean_email,
+                        order_id=order_id,
+                        letter_count=selected_count,
+                        price_gbp=total_cost_gbp,
+                        success_url=default_app_url,
+                        cancel_url=default_app_url,
+                    )
+                    if checkout_url:
+                        if sess_id:
+                            _update_mail_order(order_id, "Awaiting Payment", stripe_session_id=sess_id)
+                        st.success(f"Order #{order_id} created for {selected_count} letter(s) (£{total_cost_gbp:.2f}).")
+                        st.link_button("👉 Open Stripe Checkout to Complete Payment", checkout_url)
+                    else:
+                        st.error(err or "Unable to start Stripe checkout.")
+
+        with st.expander("🧾 Recent Direct Mail Orders"):
+            conn = _get_db_connection()
+            try:
+                cur = conn.cursor()
+                cur.execute(
+                    """
+                    SELECT id, letter_count, price_gbp, status, provider_batch_id, created_at
+                    FROM direct_mail_orders
+                    WHERE user_email = ?
+                    ORDER BY id DESC
+                    LIMIT 15
+                    """,
+                    (clean_email,),
+                )
+                ord_rows = cur.fetchall()
+                if ord_rows:
+                    parsed_orders = []
+                    for o in ord_rows:
+                        if isinstance(o, sqlite3.Row):
+                            parsed_orders.append(dict(o))
+                        else:
+                            parsed_orders.append({
+                                "id": o[0],
+                                "letter_count": o[1],
+                                "price_gbp": o[2],
+                                "status": o[3],
+                                "provider_batch_id": o[4],
+                                "created_at": o[5],
+                            })
+                    st.dataframe(pd.DataFrame(parsed_orders), hide_index=True, use_container_width=True)
+                else:
+                    st.caption("No direct mail orders yet.")
+            finally:
+                conn.close()
