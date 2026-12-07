@@ -640,7 +640,6 @@ def create_mail_order_and_checkout(
     try:
         session = stripe.checkout.Session.create(
             mode="payment",
-            payment_method_types=["card"],
             customer_email=builder_email.strip() or user_email.strip(),
             line_items=[
                 {
