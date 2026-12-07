@@ -27,66 +27,145 @@ st.markdown("""
     #MainMenu {visibility: hidden;}
     footer {visibility: hidden;}
     [data-testid="stToolbar"] {visibility: hidden;}
-    .block-container {padding-top: 1.3rem; padding-bottom: 2.5rem; max-width: 1440px;}
+    .stApp {background-color: #F8FAFC;}
+    .block-container {padding-top: 1.25rem; padding-bottom: 2.5rem; max-width: 1440px;}
+
     .hero-card {
-        background: linear-gradient(125deg, #0F172A 0%, #1E293B 55%, #1D4ED8 100%);
+        background: linear-gradient(125deg, #0B1120 0%, #1E293B 58%, #1D4ED8 100%);
         border: 1px solid #334155;
-        border-radius: 14px;
-        padding: 22px 28px;
-        margin-bottom: 20px;
-        box-shadow: 0 8px 20px -4px rgba(15, 23, 42, 0.25);
+        border-radius: 16px;
+        padding: 24px 30px;
+        margin-bottom: 18px;
+        box-shadow: 0 12px 28px -8px rgba(15, 23, 42, 0.28);
+    }
+    .hero-top {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin-bottom: 10px;
     }
     .hero-badge {
         display: inline-block;
         background: rgba(59, 130, 246, 0.22);
-        border: 1px solid #60A5FA;
-        color: #93C5FD;
-        font-size: 0.74rem;
+        border: 1px solid rgba(147, 197, 253, 0.45);
+        color: #BFDBFE;
+        font-size: 0.73rem;
         font-weight: 700;
         padding: 4px 12px;
         border-radius: 999px;
-        margin-bottom: 8px;
-        letter-spacing: 0.05em;
+        letter-spacing: 0.06em;
         text-transform: uppercase;
     }
-    .hero-title {font-size: 1.8rem; font-weight: 700; color: #FFFFFF; margin: 0; line-height: 1.2;}
-    .hero-sub {font-size: 0.94rem; color: #CBD5E1; margin-top: 6px;}
+    .hero-live {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        background: rgba(16, 185, 129, 0.16);
+        border: 1px solid rgba(52, 211, 153, 0.45);
+        color: #A7F3D0;
+        font-size: 0.73rem;
+        font-weight: 600;
+        padding: 4px 11px;
+        border-radius: 999px;
+    }
+    .hero-title {
+        font-size: 1.85rem;
+        font-weight: 700;
+        color: #FFFFFF;
+        margin: 0;
+        line-height: 1.2;
+        letter-spacing: -0.015em;
+    }
+    .hero-sub {
+        font-size: 0.95rem;
+        color: #CBD5E1;
+        margin-top: 6px;
+        max-width: 820px;
+    }
+
+    .toolbar-card {
+        background: #FFFFFF;
+        border: 1px solid #E2E8F0;
+        border-radius: 14px;
+        padding: 16px 20px 10px 20px;
+        margin-bottom: 14px;
+        box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+    }
+
     div[data-testid="metric-container"] {
         background: #FFFFFF;
         border: 1px solid #E2E8F0;
         border-top: 3px solid #2563EB;
         padding: 16px 20px;
         border-radius: 12px;
-        box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+        box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
     }
-    .stTabs [data-baseweb="tab-list"] {gap: 8px; margin-bottom: 14px;}
-    .stTabs [data-baseweb="tab"] {
-        background-color: #F8FAFC;
-        border-radius: 8px;
-        padding: 10px 18px;
-        border: 1px solid #E2E8F0;
+    div[data-testid="metric-container"] [data-testid="stMetricLabel"] {
+        font-size: 0.8rem;
         font-weight: 600;
+        color: #475569;
+        text-transform: uppercase;
+        letter-spacing: 0.03em;
+    }
+    div[data-testid="metric-container"] [data-testid="stMetricValue"] {
+        font-size: 1.65rem;
+        font-weight: 700;
+        color: #0F172A;
+    }
+
+    .stTabs [data-baseweb="tab-list"] {
+        gap: 8px;
+        margin-bottom: 14px;
+        background: #FFFFFF;
+        padding: 6px;
+        border-radius: 12px;
+        border: 1px solid #E2E8F0;
+    }
+    .stTabs [data-baseweb="tab"] {
+        background-color: transparent;
+        border-radius: 8px;
+        padding: 9px 16px;
+        border: none;
+        font-weight: 600;
+        color: #334155;
     }
     .stTabs [aria-selected="true"] {
         background-color: #1D4ED8 !important;
         color: #FFFFFF !important;
-        border-color: #1D4ED8 !important;
     }
+
     .brief-box {
-        background: #F8FAFC;
-        border: 1px solid #E2E8F0;
+        background: #FFFFFF;
+        border: 1px solid #CBD5E1;
+        border-left: 4px solid #2563EB;
         border-radius: 10px;
         padding: 14px 18px;
         margin-bottom: 14px;
+        color: #0F172A;
+        font-size: 0.92rem;
+    }
+    .summary-strip {
+        background: #EFF6FF;
+        border: 1px solid #BFDBFE;
+        color: #1E3A8A;
+        border-radius: 10px;
+        padding: 10px 14px;
+        margin-bottom: 12px;
+        font-size: 0.86rem;
     }
 </style>
 """, unsafe_allow_html=True)
 
 st.markdown("""
 <div class="hero-card">
-    <div class="hero-badge">Enterprise Construction Intelligence &bull; 34 UK Territories</div>
-    <div class="hero-title">🏗️ SiteRadar UK — Live Planning & Tender Portal</div>
-    <div class="hero-sub">Instant Statutory Council Feeds, Architect Leaderboard &amp; Automated Homeowner Mail-Merge</div>
+    <div class="hero-top">
+        <span class="hero-badge">Enterprise Construction Intelligence &bull; 34 UK Territories</span>
+        <span class="hero-live">&#9679; Live Council &amp; Index Sync Active</span>
+    </div>
+    <div class="hero-title">🏗️ SiteRadar UK — Live Planning &amp; Tender Portal</div>
+    <div class="hero-sub">Filter verified physical building applications, identify active architects, export tender packs, and post homeowner letters in clicks.</div>
 </div>
 """, unsafe_allow_html=True)
 
@@ -207,14 +286,7 @@ def _load_indexed_database_cached(file_mtime: float) -> pd.DataFrame:
     return pd.DataFrame()
 
 
-def load_indexed_database() -> pd.DataFrame:
-    """Automatically invalidates cache whenever the 3:00 AM scraper writes a newer uk_leads.csv.gz."""
-    if not os.path.exists("uk_leads.csv.gz"):
-        return pd.DataFrame()
-    return _load_indexed_database_cached(os.path.getmtime("uk_leads.csv.gz"))
-
-
-def _fetch_live_planit(region_name: str, days_back: int) -> tuple[pd.DataFrame, int]:
+def _fetch_live_planit(region_name: str, days_back: int = 45) -> tuple[pd.DataFrame, int]:
     lat, lng, radius_km = REGIONAL_CENTRES[region_name]
     cutoff_date = (datetime.now() - timedelta(days=days_back)).strftime("%Y-%m-%d")
     url = "https://www.planit.org.uk/api/applics/json"
@@ -292,7 +364,7 @@ def _fetch_live_planit(region_name: str, days_back: int) -> tuple[pd.DataFrame, 
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
-def _get_region_leads_cached(region_name: str, days_back: int, db_mtime: float) -> tuple[pd.DataFrame, int, bool]:
+def _get_region_leads_cached(region_name: str, db_mtime: float) -> tuple[pd.DataFrame, int, bool]:
     base_df = _load_indexed_database_cached(db_mtime)
     short_prefix = region_name.split("(")[0].strip()
     if not base_df.empty and "Region" in base_df.columns:
@@ -305,7 +377,7 @@ def _get_region_leads_cached(region_name: str, days_back: int, db_mtime: float) 
 
     reg_df, rem_csv = _rescore_cached_df(reg_df)
 
-    live_df, rem_live = _fetch_live_planit(region_name, days_back)
+    live_df, rem_live = _fetch_live_planit(region_name, days_back=45)
     had_live = not live_df.empty
     if had_live:
         combined = pd.concat([live_df, reg_df], ignore_index=True)
@@ -314,25 +386,16 @@ def _get_region_leads_cached(region_name: str, days_back: int, db_mtime: float) 
         combined = reg_df
 
     if not combined.empty and "Filed Date" in combined.columns:
-        cutoff = (datetime.now() - timedelta(days=days_back)).strftime("%Y-%m-%d")
-        recent = combined[combined["Filed Date"].astype(str) >= cutoff]
-        if not recent.empty:
-            combined = recent
-
-    if not combined.empty and "Filed Date" in combined.columns:
         combined = combined.sort_values(by="Filed Date", ascending=False)
 
     result_df = combined.drop(columns=["Region"], errors="ignore").reset_index(drop=True)
     return result_df, (rem_csv + rem_live), had_live
 
 
-def get_region_leads(region_name: str, days_back: int) -> tuple[pd.DataFrame, int]:
-    """
-    Returns cached leads for the territory. If live PlanIt fetch stalled or returned empty,
-    clears the cache entry so the next load retries live rather than pinning a low count.
-    """
+def get_region_leads(region_name: str) -> tuple[pd.DataFrame, int]:
+    """Returns cached leads for the territory, retrying live if PlanIt previously stalled."""
     db_mtime = os.path.getmtime("uk_leads.csv.gz") if os.path.exists("uk_leads.csv.gz") else 0.0
-    result_df, removed, had_live = _get_region_leads_cached(region_name, days_back, db_mtime)
+    result_df, removed, had_live = _get_region_leads_cached(region_name, db_mtime)
     if result_df.empty or not had_live:
         _get_region_leads_cached.clear()
     return result_df, removed
@@ -463,58 +526,69 @@ def generate_docx_pack(df_export, sender_company, sender_phone):
     return buf.getvalue()
 
 
+def _reset_all_filters(region_key: str):
+    for k in [
+        f"sr_councils_{region_key}",
+        "sr_trades",
+        "sr_stage_filter",
+        "sr_keyword_search",
+        "sr_postcode_prefix",
+        "sr_priority_view",
+    ]:
+        if k in st.session_state:
+            del st.session_state[k]
+
+
 with st.sidebar:
-    st.markdown(f"**License:** `{active_label}`")
+    st.markdown(f"**Account:** `{active_label}`")
     st.markdown("---")
-    st.markdown("### 📍 Search & Outreach Settings")
-    postcode_search = st.text_input("Postcode Prefix (e.g. NR7, OX1, B1)", "", key="sr_postcode_prefix").strip().upper()
+    st.markdown("### 🎯 Lead Targeting")
+    postcode_search = st.text_input("Postcode Prefix (e.g. NR7, CB1, IP1)", "", key="sr_postcode_prefix").strip().upper()
     priority_filter = st.selectbox(
-        "Lead Priority View",
+        "Priority View",
         ["All Verified Leads", "High-Value Jobs (£50k+)", "Named Architect Leads Only"],
         key="sr_priority_view",
     )
 
-    if st.button("🔄 Refresh Live Feed", use_container_width=True):
+    if st.button("🔄 Refresh Live Territory Feed", use_container_width=True):
         _get_region_leads_cached.clear()
         st.rerun()
 
-    with st.expander("✉️ Customise Outreach Letters", expanded=False):
-        client_company = st.text_input("Contractor Company Name", "Your Company Name Ltd", key="sr_client_company")
-        client_phone = st.text_input("Contractor Phone Number", "07700 900123", key="sr_client_phone")
+    with st.expander("✉️ Letterhead Details (Word & Mail)", expanded=False):
+        client_company = st.text_input("Company Name", "Your Company Name Ltd", key="sr_client_company")
+        client_phone = st.text_input("Contact Phone", "07700 900123", key="sr_client_phone")
 
-top_c1, top_c2 = st.columns([2.3, 1.2])
-with top_c1:
+st.markdown('<div class="toolbar-card">', unsafe_allow_html=True)
+t_top1, t_top2 = st.columns([4.5, 1.2])
+with t_top1:
     selected_region = st.selectbox(
         "📍 Select UK Territory (34 Regions Available)",
         list(REGIONAL_CENTRES.keys()),
         index=0,
         key="sr_selected_region",
     )
-with top_c2:
-    days_window = st.select_slider(
-        "📅 Lookback Window",
-        options=[7, 14, 21, 30, 45, 60],
-        value=30,
-        format_func=lambda d: f"Last {d} days",
-        key="sr_days_window_main",
-    )
+with t_top2:
+    st.markdown("<div style='height: 27px;'></div>", unsafe_allow_html=True)
+    st.button("↺ Reset Filters", use_container_width=True, on_click=_reset_all_filters, args=(selected_region,))
+st.markdown("</div>", unsafe_allow_html=True)
 
 with st.spinner("Loading territory planning intelligence..."):
-    df, noise_removed = get_region_leads(selected_region, days_window)
+    df, noise_removed = get_region_leads(selected_region)
 
 value_col = "Est. Guide Value (£)" if "Est. Guide Value (£)" in df.columns else "Est. Value (£)"
 
 if df.empty:
     st.info(
-        f"No matching physical build projects found in **{selected_region}** over the **last {days_window} days**. "
-        "Slide **Lookback Window** right above to **Last 45 days** or **Last 60 days**, or select another territory."
+        f"No matching physical build projects currently indexed for **{selected_region}**. "
+        "Try clicking **Refresh Live Territory Feed** in the sidebar or selecting another UK territory above."
     )
 else:
-    f1, f2, f3 = st.columns([1.2, 1.8, 1])
+    st.markdown('<div class="toolbar-card">', unsafe_allow_html=True)
+    f1, f2, f3, f4 = st.columns([1.15, 1.55, 1.0, 1.2])
     with f1:
         councils = sorted(df["Council"].dropna().unique().tolist())
         selected_councils = st.multiselect(
-            "Filter by Local Council(s)",
+            "Local Council(s)",
             councils,
             placeholder="All Councils in Territory",
             key=f"sr_councils_{selected_region}",
@@ -522,7 +596,7 @@ else:
     with f2:
         all_trades = [t[0] for t in TRADE_MAPPING]
         selected_trades = st.multiselect(
-            "Filter by Trade Sector(s)",
+            "Trade Sector(s)",
             all_trades,
             placeholder="All 10 Trade Sectors",
             key="sr_trades",
@@ -533,6 +607,13 @@ else:
             ["All Stages", "Submitted (Quote Window)", "Approved (Ready to Build)"],
             key="sr_stage_filter",
         )
+    with f4:
+        keyword_search = st.text_input(
+            "Search Street / Works",
+            placeholder="e.g. rear extension, High St",
+            key="sr_keyword_search",
+        ).strip().lower()
+    st.markdown("</div>", unsafe_allow_html=True)
 
     filtered = df.copy()
     if selected_councils:
@@ -543,18 +624,36 @@ else:
         filtered = filtered[filtered["Stage"] == stage_filter]
     if postcode_search:
         filtered = filtered[filtered["Postcode"].astype(str).str.startswith(postcode_search, na=False)]
+    if keyword_search:
+        filtered = filtered[
+            filtered.apply(
+                lambda r: keyword_search in " ".join([
+                    str(r.get("Site Address", "")),
+                    str(r.get("Description", "")),
+                    str(r.get("Reference", "")),
+                    str(r.get("Architect / Agent", "")),
+                ]).lower(),
+                axis=1,
+            )
+        ]
     if priority_filter == "High-Value Jobs (£50k+)" and value_col in filtered.columns:
         filtered = filtered[pd.to_numeric(filtered[value_col], errors="coerce").fillna(0) >= 50000]
     elif priority_filter == "Named Architect Leads Only" and "Architect / Agent" in filtered.columns:
         filtered = filtered[filtered["Architect / Agent"] != "Homeowner Direct"]
 
-    st.caption(
-        f"Showing **{len(filtered):,}** verified leads in **{selected_region}** "
-        f"(last {days_window} days • filtered out {noise_removed} non-build/excluded records)."
-    )
+    date_span_note = ""
+    if "Filed Date" in df.columns and not df.empty:
+        dt_vals = pd.to_datetime(df["Filed Date"], errors="coerce").dropna()
+        if not dt_vals.empty:
+            date_span_note = f" &bull; Feed dates: <strong>{dt_vals.min().strftime('%Y-%m-%d')}</strong> to <strong>{dt_vals.max().strftime('%Y-%m-%d')}</strong>"
 
-    if len(filtered) < 12 and days_window < 60:
-        st.caption("💡 Tip: Want a wider pool of projects in this area? Slide **Lookback Window** above to **Last 45 days** or **Last 60 days**.")
+    st.markdown(
+        f"""<div class="summary-strip">
+            Showing <strong>{len(filtered):,}</strong> verified build leads in <strong>{selected_region}</strong>{date_span_note}
+            &bull; Filtered out <strong>{noise_removed}</strong> non-build/excluded records.
+        </div>""",
+        unsafe_allow_html=True,
+    )
 
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("Verified Construction Leads", f"{len(filtered):,}")
@@ -563,7 +662,7 @@ else:
     m4.metric("Named Architects / Agents", f"{(filtered['Architect / Agent'] != 'Homeowner Direct').sum()}" if not filtered.empty else "0")
 
     if filtered.empty:
-        st.info("No leads match your active filters. Try widening the Lookback Window or clearing one of the filters above.")
+        st.info("No leads match your active filters. Click **Reset Filters** above to view all territory leads.")
     else:
         tab1, tab2, tab3, tab4 = st.tabs([
             "📋 Live Tender Feed",
@@ -573,6 +672,15 @@ else:
         ])
 
         with tab1:
+            approved_cnt = int((filtered["Stage"] == "Approved (Ready to Build)").sum()) if "Stage" in filtered.columns else 0
+            submitted_cnt = int((filtered["Stage"] == "Submitted (Quote Window)").sum()) if "Stage" in filtered.columns else 0
+            high_val_cnt = int((pd.to_numeric(filtered[value_col], errors="coerce").fillna(0) >= 50000).sum()) if value_col in filtered.columns else 0
+            st.caption(
+                f"Pipeline mix: **{submitted_cnt}** Submitted (early quote window) • "
+                f"**{approved_cnt}** Approved (ready to build) • "
+                f"**{high_val_cnt}** High-value (£50k+) jobs."
+            )
+
             display_df = filtered.drop(columns=["lat", "lon"], errors="ignore")
             st.dataframe(
                 display_df,
