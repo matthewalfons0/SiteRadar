@@ -198,7 +198,6 @@ def init_upgrades_db():
             )
         """)
 
-        # Safe column migrations if direct_mail_orders already existed
         extra_cols = [
             "ALTER TABLE direct_mail_orders ADD COLUMN builder_company TEXT DEFAULT ''",
             "ALTER TABLE direct_mail_orders ADD COLUMN builder_phone TEXT DEFAULT ''",
@@ -1032,34 +1031,64 @@ def render_upgrades_panel(leads_df: pd.DataFrame, user_email: str = "member@site
             st.info("No leads in your tracker yet — pick any lead above to mark it as Letter Sent, Quoted, Won, or Archived.")
 
     with tab_mail:
-        st.markdown("**Skip printing, stuffing envelopes, and buying stamps.** Select up to 20 filtered leads below and dispatch physical A4 homeowner letters via Royal Mail after Stripe checkout.")
+        st.markdown("**Skip printing, stuffing envelopes, and buying stamps.** Tick up to 20 specific sites below and dispatch physical A4 homeowner letters via Royal Mail after Stripe checkout.")
         if not leads_df.empty and "Reference" in leads_df.columns:
             col1, col2, col3 = st.columns(3)
             b_company = col1.text_input("Your Building Company Name", placeholder="Cambridge Extensions Ltd")
             b_phone = col2.text_input("Your Contact Number", placeholder="07700 900123")
             b_email = col3.text_input("Your Reply Email", value=user_email)
 
-            max_pick = min(20, len(leads_df))
-            batch_size = st.slider("Number of Homeowner Letters to Post", min_value=1, max_value=max_pick, value=max_pick)
-            bundle_price = calculate_mail_bundle_price(batch_size)
+            selectable_df = leads_df.head(50).copy().reset_index(drop=True)
+            val_col = "Est. Guide Value (£)" if "Est. Guide Value (£)" in selectable_df.columns else "Est. Value (£)"
+            picker_view = pd.DataFrame({
+                "Send": [False] * len(selectable_df),
+                "Reference": selectable_df["Reference"].astype(str),
+                "Site Address": selectable_df.get("Site Address", "").astype(str),
+                "Postcode": selectable_df.get("Postcode", "").astype(str),
+                "Trade Categories": selectable_df.get("Trade Categories", "").astype(str),
+                "Est. Value (£)": selectable_df[val_col] if val_col in selectable_df.columns else 0,
+            })
 
-            st.caption(f"Bundle Total: **£{bundle_price:.2f}** (£1.25/letter — includes printing, C5 window envelope, and Royal Mail postage).")
-            if st.button(f"Pay £{bundle_price:.2f} & Send {batch_size} Physical Letters", type="primary"):
-                if not b_company.strip():
-                    st.warning("Enter your building company name first so it prints on the letterhead.")
-                else:
-                    ok, msg, checkout_url = create_mail_order_and_checkout(
-                        user_email=user_email,
-                        selected_leads=leads_df.head(batch_size),
-                        builder_company=b_company,
-                        builder_phone=b_phone,
-                        builder_email=b_email,
-                    )
-                    if ok and checkout_url:
-                        st.success(msg)
-                        st.link_button("Continue to Stripe Checkout →", checkout_url, type="primary")
+            st.caption("Tick the sites you want to post letters to (maximum 20 per batch):")
+            edited_picker = st.data_editor(
+                picker_view,
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "Send": st.column_config.CheckboxColumn("Send Letter", default=False),
+                    "Est. Value (£)": st.column_config.NumberColumn(format="£%d"),
+                },
+                disabled=["Reference", "Site Address", "Postcode", "Trade Categories", "Est. Value (£)"],
+                key="direct_mail_site_picker",
+            )
+
+            chosen_indices = edited_picker.index[edited_picker["Send"] == True].tolist()
+            selected_count = len(chosen_indices)
+
+            if selected_count > 20:
+                st.error(f"You selected {selected_count} sites. Untick {selected_count - 20} site(s) — maximum 20 letters per batch.")
+            elif selected_count > 0:
+                bundle_price = calculate_mail_bundle_price(selected_count)
+                st.caption(f"Selected: **{selected_count} site(s)** | Bundle Total: **£{bundle_price:.2f}** (£1.25/letter — printing, C5 envelope & Royal Mail postage).")
+                if st.button(f"Pay £{bundle_price:.2f} & Send {selected_count} Physical Letter(s)", type="primary"):
+                    if not b_company.strip():
+                        st.warning("Enter your building company name first so it prints on the letterhead.")
                     else:
-                        st.warning(msg)
+                        chosen_leads_df = selectable_df.loc[chosen_indices]
+                        ok, msg, checkout_url = create_mail_order_and_checkout(
+                            user_email=user_email,
+                            selected_leads=chosen_leads_df,
+                            builder_company=b_company,
+                            builder_phone=b_phone,
+                            builder_email=b_email,
+                        )
+                        if ok and checkout_url:
+                            st.success(msg)
+                            st.link_button("Continue to Stripe Checkout →", checkout_url, type="primary")
+                        else:
+                            st.warning(msg)
+            else:
+                st.info("Tick at least 1 site in the table above to calculate your bundle price and checkout.")
 
         orders_df = _read_sql_df(
             """
