@@ -2,21 +2,23 @@ import io
 import os
 import re
 import urllib.parse
-import requests
-import pandas as pd
-import streamlit as st
 from datetime import datetime, timedelta
-from openpyxl import load_workbook
-from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+
+import pandas as pd
+import requests
+import streamlit as st
 from docx import Document
 from docx.shared import Pt
+from openpyxl import load_workbook
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+
 from paywall import require_subscription
 
 st.set_page_config(
     page_title="SiteRadar UK | Construction & Planning Intelligence",
     page_icon="🏗️",
     layout="wide",
-    initial_sidebar_state="expanded"
+    initial_sidebar_state="expanded",
 )
 
 st.markdown("""
@@ -281,7 +283,10 @@ def get_region_leads(region_name: str, days_back: int) -> tuple[pd.DataFrame, in
         if not recent.empty:
             combined = recent
 
-    return combined.drop(columns=["Region"], errors="ignore").reset_index(drop=True), (rem_csv + rem_live)
+    result_df = combined.drop(columns=["Region"], errors="ignore").reset_index(drop=True)
+    if result_df.empty:
+        get_region_leads.clear()
+    return result_df, (rem_csv + rem_live)
 
 
 def build_styled_excel(df_export):
@@ -304,7 +309,7 @@ def build_styled_excel(df_export):
         left=Side(style="thin", color="CBD5E1"),
         right=Side(style="thin", color="CBD5E1"),
         top=Side(style="thin", color="CBD5E1"),
-        bottom=Side(style="thin", color="CBD5E1")
+        bottom=Side(style="thin", color="CBD5E1"),
     )
 
     col_widths = {
@@ -473,6 +478,11 @@ else:
     if postcode_search:
         filtered = filtered[filtered["Postcode"].astype(str).str.startswith(postcode_search, na=False)]
 
+    st.caption(
+        f"Showing **{len(filtered):,}** verified leads in **{selected_region}** "
+        f"(last {days_window} days • filtered out {noise_removed} non-build/excluded records)."
+    )
+
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("Verified Construction Leads", f"{len(filtered):,}")
     m2.metric("Est. Territory Guide Pipeline", f"£{filtered[value_col].sum():,.0f}")
@@ -483,7 +493,7 @@ else:
         "📋 Live Tender Feed",
         "🏛️ Architect & Agent Leaderboard",
         "🗺️ Territory Map",
-        "✉️ Homeowner & Architect Outreach"
+        "✉️ Homeowner & Architect Outreach",
     ])
 
     with tab1:
@@ -495,8 +505,8 @@ else:
             column_config={
                 value_col: st.column_config.NumberColumn(format="£%d"),
                 "Inspect Site": st.column_config.LinkColumn("Street View", display_text="📍 Inspect Site"),
-                "Portal Link": st.column_config.LinkColumn("Council File", display_text="📄 View Plans")
-            }
+                "Portal Link": st.column_config.LinkColumn("Council File", display_text="📄 View Plans"),
+            },
         )
 
     with tab2:
@@ -512,7 +522,7 @@ else:
                     Active_Applications=("Reference", "count"),
                     Total_Pipeline_Value=(value_col, "sum"),
                     Councils_Active=("Council", lambda x: ", ".join(sorted(set(x)))),
-                    Project_Types=("Trade Categories", lambda x: ", ".join(sorted(set(x))))
+                    Project_Types=("Trade Categories", lambda x: ", ".join(sorted(set(x)))),
                 )
                 .sort_values(by=["Active_Applications", "Total_Pipeline_Value"], ascending=False)
             )
@@ -520,7 +530,7 @@ else:
                 leaderboard,
                 width="stretch",
                 hide_index=True,
-                column_config={"Total_Pipeline_Value": st.column_config.NumberColumn("Total Guide Pipeline (£)", format="£%d")}
+                column_config={"Total_Pipeline_Value": st.column_config.NumberColumn("Total Guide Pipeline (£)", format="£%d")},
             )
 
     with tab3:
@@ -581,7 +591,7 @@ Best regards,
 {client_phone}""", language="text")
 
     st.markdown("---")
-    dl1, dl2, _ = st.columns([1.1, 1.3, 1.6])
+    dl1, dl2, dl3, _ = st.columns([1.1, 1.3, 1.0, 1.0])
     with dl1:
         if not filtered.empty:
             st.download_button(
@@ -589,7 +599,7 @@ Best regards,
                 data=lambda: build_styled_excel(filtered),
                 file_name=f"SiteRadar_Leads_{datetime.now().strftime('%Y-%m-%d')}.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                width="stretch"
+                width="stretch",
             )
     with dl2:
         if not filtered.empty:
@@ -598,7 +608,17 @@ Best regards,
                 data=lambda: generate_docx_pack(filtered.reset_index(drop=True), client_company, client_phone),
                 file_name=f"SiteRadar_Letters_{datetime.now().strftime('%Y-%m-%d')}.docx",
                 mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                width="stretch"
+                width="stretch",
+            )
+    with dl3:
+        if not filtered.empty:
+            csv_bytes = filtered.drop(columns=["lat", "lon"], errors="ignore").to_csv(index=False).encode("utf-8")
+            st.download_button(
+                label="📄 Quick CSV",
+                data=csv_bytes,
+                file_name=f"SiteRadar_Leads_{datetime.now().strftime('%Y-%m-%d')}.csv",
+                mime="text/csv",
+                width="stretch",
             )
 
 # ==============================================================================
