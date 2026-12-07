@@ -1,6 +1,7 @@
 import io
 import os
 import re
+import time
 import urllib.parse
 from datetime import datetime, timedelta
 
@@ -76,7 +77,7 @@ st.markdown("""
 
 st.markdown("""
 <div class="hero-card">
-    <div class="hero-badge">Enterprise Construction Intelligence &bull; 33 UK Territories</div>
+    <div class="hero-badge">Enterprise Construction Intelligence &bull; 34 UK Territories</div>
     <div class="hero-title">🏗️ SiteRadar UK — Live Planning & Tender Portal</div>
     <div class="hero-sub">Instant Statutory Council Feeds, Architect Leaderboard &amp; Automated Homeowner Mail-Merge</div>
 </div>
@@ -88,49 +89,50 @@ is_admin = bool(st.session_state.get("is_admin", False))
 active_label = f"Admin Console ({subscriber_email})" if is_admin else f"SiteRadar Pro ({subscriber_email})"
 
 REGIONAL_CENTRES = {
-    "Norfolk & Norwich (NR)": (52.6309, 1.2974, 25),
-    "Suffolk & Ipswich (IP / CO)": (52.0567, 1.1482, 25),
-    "Cambridgeshire & Peterborough (CB / PE)": (52.2053, 0.1218, 22),
-    "Essex — Chelmsford & Mid-Essex (CM)": (51.7356, 0.4685, 20),
-    "Essex — Colchester & Tendring (CO)": (51.8959, 0.8919, 22),
-    "Hertfordshire — St Albans & Mid-Herts (AL / SG)": (51.7520, -0.3360, 15),
-    "Bedfordshire & Milton Keynes (LU / MK)": (52.0406, -0.7594, 16),
-    "Greater London — South West & Surrey Border (SW / TW / KT)": (51.4400, -0.3000, 7),
-    "Greater London — South East & Kent Border (SE / BR / CR)": (51.4000, -0.0200, 7),
-    "Greater London — North & West (N / NW / HA / UB)": (51.5800, -0.2200, 7),
-    "Greater London — East & Essex Border (E / IG / RM)": (51.5600, 0.0800, 7),
-    "Surrey — Guildford & Woking (GU / KT)": (51.2362, -0.5704, 15),
-    "Kent — Maidstone & Mid-Kent (ME / TN)": (51.2787, 0.5217, 18),
-    "Kent — Canterbury & East Kent (CT)": (51.2802, 1.0789, 20),
-    "Sussex — Brighton & Mid-Sussex (BN / RH)": (50.8225, -0.1372, 16),
-    "Hampshire — Southampton & Winchester (SO)": (50.9097, -1.4044, 16),
-    "Dorset — Bournemouth & Poole (BH)": (50.7192, -1.8808, 18),
-    "Berkshire — Reading & Wokingham (RG)": (51.4543, -0.9781, 15),
-    "Oxfordshire — Oxford & Cherwell (OX)": (51.7520, -1.2577, 15),
-    "Bristol & Bath (BS / BA)": (51.4545, -2.5879, 14),
-    "Gloucestershire — Cheltenham & Gloucester (GL)": (51.8642, -2.2382, 18),
-    "Devon — Exeter & South Devon (EX / TQ)": (50.7184, -3.5339, 20),
-    "West Midlands — Birmingham & Solihull (B)": (52.4862, -1.8904, 12),
-    "East Midlands — Nottingham & Derby (NG / DE)": (52.9548, -1.1581, 15),
-    "East Midlands — Leicester (LE)": (52.6369, -1.1398, 16),
-    "North West — Greater Manchester (M / SK / WA)": (53.4808, -2.2426, 12),
-    "North West — Liverpool & Merseyside (L / CH)": (53.4084, -2.9916, 12),
-    "Yorkshire — Leeds & Bradford (LS / BD)": (53.8008, -1.5491, 12),
-    "Yorkshire — Sheffield & South Yorks (S)": (53.3811, -1.4701, 14),
-    "North East — Newcastle & Tyneside (NE)": (54.9783, -1.6178, 15),
-    "Scotland — Edinburgh & Lothian (EH)": (55.9533, -3.1883, 14),
-    "Scotland — Glasgow & Clyde (G)": (55.8642, -4.2518, 14),
-    "Wales — Cardiff & Vale (CF)": (51.4816, -3.1791, 15),
+    "Norfolk & Norwich (NR / Great Yarmouth / Broads)": (52.6309, 1.3800, 45),
+    "West Norfolk & King's Lynn (PE30–PE38)": (52.7517, 0.3956, 30),
+    "Suffolk & Ipswich (IP / CO)": (52.0567, 1.1482, 32),
+    "Cambridgeshire & Peterborough (CB / PE)": (52.2053, 0.1218, 28),
+    "Essex — Chelmsford & Mid-Essex (CM)": (51.7356, 0.4685, 22),
+    "Essex — Colchester & Tendring (CO)": (51.8959, 0.8919, 24),
+    "Hertfordshire — St Albans & Mid-Herts (AL / SG)": (51.7520, -0.3360, 18),
+    "Bedfordshire & Milton Keynes (LU / MK)": (52.0406, -0.7594, 20),
+    "Greater London — South West & Surrey Border (SW / TW / KT)": (51.4400, -0.3000, 8),
+    "Greater London — South East & Kent Border (SE / BR / CR)": (51.4000, -0.0200, 8),
+    "Greater London — North & West (N / NW / HA / UB)": (51.5800, -0.2200, 8),
+    "Greater London — East & Essex Border (E / IG / RM)": (51.5600, 0.0800, 8),
+    "Surrey — Guildford & Woking (GU / KT)": (51.2362, -0.5704, 18),
+    "Kent — Maidstone & Mid-Kent (ME / TN)": (51.2787, 0.5217, 20),
+    "Kent — Canterbury & East Kent (CT)": (51.2802, 1.0789, 22),
+    "Sussex — Brighton & Mid-Sussex (BN / RH)": (50.8225, -0.1372, 18),
+    "Hampshire — Southampton & Winchester (SO)": (50.9097, -1.4044, 18),
+    "Dorset — Bournemouth & Poole (BH)": (50.7192, -1.8808, 20),
+    "Berkshire — Reading & Wokingham (RG)": (51.4543, -0.9781, 18),
+    "Oxfordshire — Oxford & Cherwell (OX)": (51.7520, -1.2577, 18),
+    "Bristol & Bath (BS / BA)": (51.4545, -2.5879, 16),
+    "Gloucestershire — Cheltenham & Gloucester (GL)": (51.8642, -2.2382, 20),
+    "Devon — Exeter & South Devon (EX / TQ)": (50.7184, -3.5339, 24),
+    "West Midlands — Birmingham & Solihull (B)": (52.4862, -1.8904, 14),
+    "East Midlands — Nottingham & Derby (NG / DE)": (52.9548, -1.1581, 18),
+    "East Midlands — Leicester (LE)": (52.6369, -1.1398, 18),
+    "North West — Greater Manchester (M / SK / WA)": (53.4808, -2.2426, 14),
+    "North West — Liverpool & Merseyside (L / CH)": (53.4084, -2.9916, 14),
+    "Yorkshire — Leeds & Bradford (LS / BD)": (53.8008, -1.5491, 14),
+    "Yorkshire — Sheffield & South Yorks (S)": (53.3811, -1.4701, 16),
+    "North East — Newcastle & Tyneside (NE)": (54.9783, -1.6178, 18),
+    "Scotland — Edinburgh & Lothian (EH)": (55.9533, -3.1883, 16),
+    "Scotland — Glasgow & Clyde (G)": (55.8642, -4.2518, 16),
+    "Wales — Cardiff & Vale (CF)": (51.4816, -3.1791, 18),
 }
 
 TRADE_MAPPING = [
-    ("New Builds & Self-Builds", ["new dwelling", "erection of dwelling", "demolition and erection", "self build", "replacement dwelling"], 210000, "Phase 1: Groundworks & Main Build"),
-    ("Extensions & Structural Builders", ["rear extension", "side extension", "two storey", "two-storey", "single storey", "single-storey", "wrap around", "ground floor extension", "first floor extension", "extension"], 50000, "Phase 1: Immediate Tender"),
-    ("Loft Conversions & Roofing", ["loft conversion", "dormer", "hip to gable", "mansard", "roof extension", "re-roofing", "roof alterations"], 42000, "Phase 1–2: Structural & Roof"),
-    ("Glazing, Orangeries & Bi-Folds", ["bi-fold", "sliding doors", "orangery", "conservatory", "glazed", "sunroom", "fenestration", "roof lantern", "windows"], 18000, "Phase 2: First-Fix Watertight"),
-    ("Kitchens & Interior Remodelling", ["remodelling", "internal and external alterations", "internal alterations", "open plan", "annexe", "alterations"], 25000, "Phase 3: Second-Fix Fit-Out"),
-    ("Garage Conversions & Porches", ["garage conversion", "porch", "carport", "garage"], 16000, "Phase 1: Immediate Tender"),
-    ("Garden Rooms & Outbuildings", ["outbuilding", "garden room", "summerhouse", "home office", "gym", "studio", "shed"], 20000, "Phase 1: Standalone Build"),
+    ("New Builds & Self-Builds", ["new dwelling", "erection of dwelling", "erection of a dwelling", "demolition and erection", "self build", "self-build", "replacement dwelling", "barn conversion", "conversion of barn", "new house", "residential development"], 210000, "Phase 1: Groundworks & Main Build"),
+    ("Extensions & Structural Builders", ["rear extension", "side extension", "front extension", "two storey", "two-storey", "single storey", "single-storey", "wrap around", "wrap-around", "ground floor extension", "first floor extension", "rear addition", "side addition", "extension"], 50000, "Phase 1: Immediate Tender"),
+    ("Loft Conversions & Roofing", ["loft conversion", "dormer", "hip to gable", "hip-to-gable", "mansard", "roof extension", "re-roofing", "roof alterations", "raise roof"], 42000, "Phase 1–2: Structural & Roof"),
+    ("Glazing, Orangeries & Bi-Folds", ["bi-fold", "bifold", "sliding doors", "orangery", "conservatory", "glazed", "sunroom", "fenestration", "roof lantern", "windows"], 18000, "Phase 2: First-Fix Watertight"),
+    ("Kitchens & Interior Remodelling", ["remodelling", "internal and external alterations", "internal alterations", "external alterations", "alterations to dwelling", "open plan", "annexe", "annex", "holiday let", "alterations"], 25000, "Phase 3: Second-Fix Fit-Out"),
+    ("Garage Conversions & Porches", ["garage conversion", "porch", "carport", "cart lodge", "cartlodge", "garage"], 16000, "Phase 1: Immediate Tender"),
+    ("Garden Rooms & Outbuildings", ["outbuilding", "garden room", "summerhouse", "home office", "gym", "studio", "workshop"], 20000, "Phase 1: Standalone Build"),
     ("Landscaping, Driveways & Pools", ["swimming pool", "retaining wall", "driveway", "dropped kerb", "patio", "landscaping", "access"], 12000, "Phase 3: External Completion"),
     ("Solar, Heat Pumps & Eco-Retrofit", ["solar", "photovoltaic", "air source heat pump", "ground source", "battery storage", "ev charger"], 8500, "Phase 2–3: M&E Installation"),
     ("Commercial & Change of Use", ["change of use", "shopfront", "office", "warehouse", "industrial", "commercial"], 55000, "Commercial Tender"),
@@ -191,33 +193,61 @@ def _rescore_cached_df(df_in: pd.DataFrame) -> tuple[pd.DataFrame, int]:
     return pd.DataFrame(keep_rows), removed
 
 
-@st.cache_data(ttl=86400, show_spinner=False)
-def load_indexed_database():
+@st.cache_data(ttl=3600, show_spinner=False)
+def _load_indexed_database_cached(file_mtime: float) -> pd.DataFrame:
     if os.path.exists("uk_leads.csv.gz"):
         return pd.read_csv("uk_leads.csv.gz", compression="gzip")
     return pd.DataFrame()
+
+
+def load_indexed_database() -> pd.DataFrame:
+    """Automatically invalidates cache whenever the 3:00 AM scraper writes a newer uk_leads.csv.gz."""
+    if not os.path.exists("uk_leads.csv.gz"):
+        return pd.DataFrame()
+    return _load_indexed_database_cached(os.path.getmtime("uk_leads.csv.gz"))
 
 
 def _fetch_live_planit(region_name: str, days_back: int) -> tuple[pd.DataFrame, int]:
     lat, lng, radius_km = REGIONAL_CENTRES[region_name]
     start_date = (datetime.now() - timedelta(days=days_back)).strftime("%Y-%m-%d")
     url = "https://www.planit.org.uk/api/applics/json"
-    try:
-        resp = requests.get(
-            url,
-            params={"lat": lat, "lng": lng, "krad": radius_km, "start_date": start_date, "pg_sz": 150},
-            headers={"User-Agent": "SiteRadarUK/1.0"},
-            timeout=8,
-        )
-        if resp.status_code != 200:
-            return pd.DataFrame(), 0
-        records = resp.json().get("records", [])
-    except Exception:
+
+    all_records = []
+    for page in (1, 2):
+        records = None
+        for attempt in range(2):
+            try:
+                resp = requests.get(
+                    url,
+                    params={
+                        "lat": lat,
+                        "lng": lng,
+                        "krad": radius_km,
+                        "start_date": start_date,
+                        "pg_sz": 200,
+                        "pg": page,
+                    },
+                    headers={"User-Agent": "SiteRadarUK/1.0"},
+                    timeout=12,
+                )
+                if resp.status_code == 200:
+                    records = resp.json().get("records", [])
+                    break
+            except Exception:
+                if attempt == 0:
+                    time.sleep(0.5)
+        if not records:
+            break
+        all_records.extend(records)
+        if len(records) < 200:
+            break
+
+    if not all_records:
         return pd.DataFrame(), 0
 
     leads = []
     removed = 0
-    for rec in records:
+    for rec in all_records:
         status = str(rec.get("app_state") or "Undecided")
         if any(b in status.lower() for b in ["withdrawn", "refused", "rejected", "invalid"]):
             removed += 1
@@ -261,17 +291,23 @@ def _fetch_live_planit(region_name: str, days_back: int) -> tuple[pd.DataFrame, 
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
-def get_region_leads(region_name: str, days_back: int) -> tuple[pd.DataFrame, int]:
-    """
-    Cached per region & lookback window for 30 minutes so button/checkbox clicks
-    never trigger flaky live HTTP re-fetches or change lead counts mid-session.
-    """
-    base_df = load_indexed_database()
-    reg_df = base_df[base_df["Region"] == region_name].copy() if not base_df.empty else pd.DataFrame()
+def _get_region_leads_cached(region_name: str, days_back: int, db_mtime: float) -> tuple[pd.DataFrame, int, bool]:
+    base_df = _load_indexed_database_cached(db_mtime)
+    # Match exact region or legacy prefix (e.g., "Norfolk & Norwich") so renamed territories retain CSV rows
+    short_prefix = region_name.split("(")[0].strip()
+    if not base_df.empty and "Region" in base_df.columns:
+        reg_df = base_df[
+            (base_df["Region"] == region_name)
+            | (base_df["Region"].astype(str).str.startswith(short_prefix))
+        ].copy()
+    else:
+        reg_df = pd.DataFrame()
+
     reg_df, rem_csv = _rescore_cached_df(reg_df)
 
     live_df, rem_live = _fetch_live_planit(region_name, days_back)
-    if not live_df.empty:
+    had_live = not live_df.empty
+    if had_live:
         combined = pd.concat([live_df, reg_df], ignore_index=True)
         combined = combined.drop_duplicates(subset=["Reference"], keep="first")
     else:
@@ -283,10 +319,23 @@ def get_region_leads(region_name: str, days_back: int) -> tuple[pd.DataFrame, in
         if not recent.empty:
             combined = recent
 
+    if not combined.empty and "Filed Date" in combined.columns:
+        combined = combined.sort_values(by="Filed Date", ascending=False)
+
     result_df = combined.drop(columns=["Region"], errors="ignore").reset_index(drop=True)
-    if result_df.empty:
-        get_region_leads.clear()
-    return result_df, (rem_csv + rem_live)
+    return result_df, (rem_csv + rem_live), had_live
+
+
+def get_region_leads(region_name: str, days_back: int) -> tuple[pd.DataFrame, int]:
+    """
+    Returns cached leads for the territory. If live PlanIt fetch stalled or returned empty,
+    clears the cache entry so the next load retries live rather than pinning a low count.
+    """
+    db_mtime = os.path.getmtime("uk_leads.csv.gz") if os.path.exists("uk_leads.csv.gz") else 0.0
+    result_df, removed, had_live = _get_region_leads_cached(region_name, days_back, db_mtime)
+    if result_df.empty or not had_live:
+        _get_region_leads_cached.clear()
+    return result_df, removed
 
 
 def build_styled_excel(df_export):
@@ -418,11 +467,11 @@ with st.sidebar:
     st.markdown(f"**License:** `{active_label}`")
     st.markdown("---")
     st.markdown("### 📍 Search Controls")
-    days_window = st.slider("Lookback Window (Days)", min_value=3, max_value=21, value=21, key="sr_days_window")
+    days_window = st.slider("Lookback Window (Days)", min_value=3, max_value=30, value=21, key="sr_days_window")
     postcode_search = st.text_input("Postcode Prefix (e.g. NR7, OX1, B1)", "", key="sr_postcode_prefix").strip().upper()
 
     if st.button("🔄 Refresh Live Feed", use_container_width=True):
-        get_region_leads.clear()
+        _get_region_leads_cached.clear()
         st.rerun()
 
     with st.expander("✉️ Customise Outreach Letters", expanded=False):
@@ -430,7 +479,7 @@ with st.sidebar:
         client_phone = st.text_input("Contractor Phone Number", "07700 900123", key="sr_client_phone")
 
 selected_region = st.selectbox(
-    "📍 Select UK Territory (33 Regions Available)",
+    "📍 Select UK Territory (34 Regions Available)",
     list(REGIONAL_CENTRES.keys()),
     index=0,
     key="sr_selected_region",
@@ -442,7 +491,7 @@ with st.spinner("Loading territory planning intelligence..."):
 value_col = "Est. Guide Value (£)" if "Est. Guide Value (£)" in df.columns else "Est. Value (£)"
 
 if df.empty:
-    st.info("No matching projects found for this territory yet. Try switching to Suffolk & Ipswich, Oxfordshire, Birmingham, or Leeds in the dropdown above.")
+    st.info("No matching projects found for this territory yet. Try increasing the Lookback Window in the sidebar or switching territories.")
 else:
     f1, f2, f3 = st.columns([1.2, 1.8, 1])
     with f1:
@@ -539,7 +588,7 @@ else:
         map_df["lon"] = pd.to_numeric(map_df["lon"], errors="coerce")
         map_df = map_df.dropna(subset=["lat", "lon"])
         if not map_df.empty:
-            st.map(map_df[["lat", "lon"]], zoom=10)
+            st.map(map_df[["lat", "lon"]], zoom=9)
         else:
             st.info("Map coordinates unavailable for this filter selection.")
 
