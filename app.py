@@ -1,5 +1,6 @@
 import io
 import os
+import re
 import urllib.parse
 import requests
 import pandas as pd
@@ -139,6 +140,12 @@ EXCLUDE_KEYWORDS = [
     "s73", "variation of condition", "prior approval", "telecom", "mast", "ash", "oak", "sycamore", "hedgerow"
 ]
 
+_EXCLUDE_RE = re.compile("|".join(re.escape(k) for k in EXCLUDE_KEYWORDS), re.IGNORECASE)
+_COMPILED_TRADES = [
+    (t_lbl, re.compile("|".join(re.escape(kw) for kw in kws), re.IGNORECASE), b_val, ph)
+    for t_lbl, kws, b_val, ph in TRADE_MAPPING
+]
+
 
 def estimate_guide_value(matched_vals: list[int]) -> int:
     """Calculates a realistic guide value using primary scope plus 25% of secondary trade scopes."""
@@ -150,41 +157,46 @@ def estimate_guide_value(matched_vals: list[int]) -> int:
     return primary + secondary_uplift
 
 
-def _rescore_cached_df(df_in: pd.DataFrame) -> pd.DataFrame:
+def _classify_description(desc: str):
+    if not desc or _EXCLUDE_RE.search(desc):
+        return None
+    trades, matched_vals, top_val, phase = [], [], 0, "Phase 1: Immediate Tender"
+    for t_lbl, rx, b_val, ph in _COMPILED_TRADES:
+        if rx.search(desc):
+            trades.append(t_lbl)
+            matched_vals.append(b_val)
+            if b_val >= top_val:
+                top_val, phase = b_val, ph
+    if not trades:
+        return None
+    return ", ".join(trades), estimate_guide_value(matched_vals), phase
+
+
+def _rescore_cached_df(df_in: pd.DataFrame) -> tuple[pd.DataFrame, int]:
     """Re-applies current trade matching, noise filters, and guide valuation to cached rows."""
     if df_in.empty or "Description" not in df_in.columns:
-        return df_in
+        return df_in, 0
     keep_rows = []
-    for _, row in df_in.iterrows():
+    removed = 0
+    for row in df_in.to_dict("records"):
         desc = str(row.get("Description") or "")
-        dl = desc.lower()
-        if not desc or any(bad in dl for bad in EXCLUDE_KEYWORDS):
+        classified = _classify_description(desc)
+        if not classified:
+            removed += 1
             continue
-        trades, matched_vals, top_val, phase = [], [], 0, "Phase 1: Immediate Tender"
-        for t_lbl, kws, b_val, ph in TRADE_MAPPING:
-            if any(kw in dl for kw in kws):
-                trades.append(t_lbl)
-                matched_vals.append(b_val)
-                if b_val >= top_val:
-                    top_val, phase = b_val, ph
-        if not trades:
-            continue
-        updated = row.copy()
-        updated["Trade Categories"] = ", ".join(trades)
-        updated["Est. Guide Value (£)"] = estimate_guide_value(matched_vals)
-        updated["Supply Timing"] = phase
-        keep_rows.append(updated)
-    return pd.DataFrame(keep_rows)
+        row["Trade Categories"], row["Est. Guide Value (£)"], row["Supply Timing"] = classified
+        keep_rows.append(row)
+    return pd.DataFrame(keep_rows), removed
 
 
-@st.cache_data(ttl=86400)
+@st.cache_data(ttl=86400, show_spinner=False)
 def load_indexed_database():
     if os.path.exists("uk_leads.csv.gz"):
         return pd.read_csv("uk_leads.csv.gz", compression="gzip")
     return pd.DataFrame()
 
 
-def try_live_merge(region_name, days_back):
+def _fetch_live_planit(region_name: str, days_back: int) -> tuple[pd.DataFrame, int]:
     lat, lng, radius_km = REGIONAL_CENTRES[region_name]
     start_date = (datetime.now() - timedelta(days=days_back)).strftime("%Y-%m-%d")
     url = "https://www.planit.org.uk/api/applics/json"
@@ -193,36 +205,36 @@ def try_live_merge(region_name, days_back):
             url,
             params={"lat": lat, "lng": lng, "krad": radius_km, "start_date": start_date, "pg_sz": 150},
             headers={"User-Agent": "SiteRadarUK/1.0"},
-            timeout=6
+            timeout=8,
         )
         if resp.status_code != 200:
-            return pd.DataFrame()
+            return pd.DataFrame(), 0
         records = resp.json().get("records", [])
     except Exception:
-        return pd.DataFrame()
+        return pd.DataFrame(), 0
 
     leads = []
+    removed = 0
     for rec in records:
         status = str(rec.get("app_state") or "Undecided")
         if any(b in status.lower() for b in ["withdrawn", "refused", "rejected", "invalid"]):
+            removed += 1
             continue
         desc = str(rec.get("description") or "")
-        dl = desc.lower()
-        if not desc or any(bad in dl for bad in EXCLUDE_KEYWORDS):
+        classified = _classify_description(desc)
+        if not classified:
+            removed += 1
             continue
-        trades, matched_vals, top_val, phase = [], [], 0, "Phase 1: Immediate Tender"
-        for t_lbl, kws, b_val, ph in TRADE_MAPPING:
-            if any(kw in dl for kw in kws):
-                trades.append(t_lbl)
-                matched_vals.append(b_val)
-                if b_val >= top_val:
-                    top_val, phase = b_val, ph
-        if not trades:
-            continue
-        est_val = estimate_guide_value(matched_vals)
+        trade_str, est_val, phase = classified
         other = rec.get("other_fields") or {}
-        agent = next((str(other[k]).strip() for k in ["agent_company", "agent_name", "applicant_name"]
-                      if other.get(k) and "see source" not in str(other[k]).lower()), "Homeowner Direct")
+        agent = next(
+            (
+                str(other[k]).strip()
+                for k in ["agent_company", "agent_name", "applicant_name"]
+                if other.get(k) and "see source" not in str(other[k]).lower()
+            ),
+            "Homeowner Direct",
+        )
         is_app = any(w in status.lower() for w in ["permit", "approv", "grant"])
         addr = str(rec.get("address") or "")
         leads.append({
@@ -232,7 +244,7 @@ def try_live_merge(region_name, days_back):
             "Stage": "Approved (Ready to Build)" if is_app else "Submitted (Quote Window)",
             "Supply Timing": phase,
             "Filed Date": str(rec.get("start_date") or ""),
-            "Trade Categories": ", ".join(trades),
+            "Trade Categories": trade_str,
             "Est. Guide Value (£)": est_val,
             "Site Address": addr,
             "Postcode": str(rec.get("postcode") or ""),
@@ -241,17 +253,22 @@ def try_live_merge(region_name, days_back):
             "Inspect Site": f"https://www.google.com/maps/search/?api=1&query={urllib.parse.quote(addr)}",
             "Portal Link": str(rec.get("url") or ""),
             "lat": rec.get("location_y"),
-            "lon": rec.get("location_x")
+            "lon": rec.get("location_x"),
         })
-    return pd.DataFrame(leads)
+    return pd.DataFrame(leads), removed
 
 
-def get_region_leads(region_name, days_back):
+@st.cache_data(ttl=1800, show_spinner=False)
+def get_region_leads(region_name: str, days_back: int) -> tuple[pd.DataFrame, int]:
+    """
+    Cached per region & lookback window for 30 minutes so button/checkbox clicks
+    never trigger flaky live HTTP re-fetches or change lead counts mid-session.
+    """
     base_df = load_indexed_database()
     reg_df = base_df[base_df["Region"] == region_name].copy() if not base_df.empty else pd.DataFrame()
-    reg_df = _rescore_cached_df(reg_df)
+    reg_df, rem_csv = _rescore_cached_df(reg_df)
 
-    live_df = try_live_merge(region_name, days_back)
+    live_df, rem_live = _fetch_live_planit(region_name, days_back)
     if not live_df.empty:
         combined = pd.concat([live_df, reg_df], ignore_index=True)
         combined = combined.drop_duplicates(subset=["Reference"], keep="first")
@@ -264,7 +281,7 @@ def get_region_leads(region_name, days_back):
         if not recent.empty:
             combined = recent
 
-    return combined.drop(columns=["Region"], errors="ignore")
+    return combined.drop(columns=["Region"], errors="ignore").reset_index(drop=True), (rem_csv + rem_live)
 
 
 def build_styled_excel(df_export):
@@ -354,7 +371,7 @@ def build_styled_excel(df_export):
     out = io.BytesIO()
     wb.save(out)
     out.seek(0)
-    return out
+    return out.getvalue()
 
 
 def generate_docx_pack(df_export, sender_company, sender_phone):
@@ -389,23 +406,34 @@ def generate_docx_pack(df_export, sender_company, sender_phone):
     buf = io.BytesIO()
     doc.save(buf)
     buf.seek(0)
-    return buf
+    return buf.getvalue()
 
 
 with st.sidebar:
     st.markdown(f"**License:** `{active_label}`")
     st.markdown("---")
     st.markdown("### 📍 Search Controls")
-    days_window = st.slider("Lookback Window (Days)", min_value=3, max_value=21, value=21)
-    postcode_search = st.text_input("Postcode Prefix (e.g. NR7, OX1, B1)", "").strip().upper()
+    days_window = st.slider("Lookback Window (Days)", min_value=3, max_value=21, value=21, key="sr_days_window")
+    postcode_search = st.text_input("Postcode Prefix (e.g. NR7, OX1, B1)", "", key="sr_postcode_prefix").strip().upper()
+
+    if st.button("🔄 Refresh Live Feed", use_container_width=True):
+        get_region_leads.clear()
+        st.rerun()
 
     with st.expander("✉️ Customise Outreach Letters", expanded=False):
-        client_company = st.text_input("Contractor Company Name", "Your Company Name Ltd")
-        client_phone = st.text_input("Contractor Phone Number", "07700 900123")
+        client_company = st.text_input("Contractor Company Name", "Your Company Name Ltd", key="sr_client_company")
+        client_phone = st.text_input("Contractor Phone Number", "07700 900123", key="sr_client_phone")
 
-selected_region = st.selectbox("📍 Select UK Territory (33 Regions Available)", list(REGIONAL_CENTRES.keys()), index=0)
+selected_region = st.selectbox(
+    "📍 Select UK Territory (33 Regions Available)",
+    list(REGIONAL_CENTRES.keys()),
+    index=0,
+    key="sr_selected_region",
+)
 
-df = get_region_leads(selected_region, days_window)
+with st.spinner("Loading territory planning intelligence..."):
+    df, noise_removed = get_region_leads(selected_region, days_window)
+
 value_col = "Est. Guide Value (£)" if "Est. Guide Value (£)" in df.columns else "Est. Value (£)"
 
 if df.empty:
@@ -414,12 +442,26 @@ else:
     f1, f2, f3 = st.columns([1.2, 1.8, 1])
     with f1:
         councils = sorted(df["Council"].dropna().unique().tolist())
-        selected_councils = st.multiselect("Filter by Local Council(s)", councils, placeholder="All Councils in Territory")
+        selected_councils = st.multiselect(
+            "Filter by Local Council(s)",
+            councils,
+            placeholder="All Councils in Territory",
+            key=f"sr_councils_{selected_region}",
+        )
     with f2:
         all_trades = [t[0] for t in TRADE_MAPPING]
-        selected_trades = st.multiselect("Filter by Trade Sector(s)", all_trades, placeholder="All 10 Trade Sectors")
+        selected_trades = st.multiselect(
+            "Filter by Trade Sector(s)",
+            all_trades,
+            placeholder="All 10 Trade Sectors",
+            key="sr_trades",
+        )
     with f3:
-        stage_filter = st.selectbox("Application Stage", ["All Stages", "Submitted (Quote Window)", "Approved (Ready to Build)"])
+        stage_filter = st.selectbox(
+            "Application Stage",
+            ["All Stages", "Submitted (Quote Window)", "Approved (Ready to Build)"],
+            key="sr_stage_filter",
+        )
 
     filtered = df.copy()
     if selected_councils:
@@ -496,7 +538,8 @@ else:
             sample_idx = st.selectbox(
                 "Select a project to generate Homeowner Letter + Architect B2B Pitch:",
                 options=filtered.index.tolist(),
-                format_func=lambda i: f"{filtered.loc[i, 'Site Address']} — {filtered.loc[i, 'Trade Categories']} ({filtered.loc[i, 'Stage']})"
+                format_func=lambda i: f"{filtered.loc[i, 'Site Address']} — {filtered.loc[i, 'Trade Categories']} ({filtered.loc[i, 'Stage']})",
+                key=f"sr_outreach_sample_{selected_region}",
             )
             row = filtered.loc[sample_idx]
             c_left, c_right = st.columns(2)
@@ -543,7 +586,7 @@ Best regards,
         if not filtered.empty:
             st.download_button(
                 label="📊 Download Branded Excel Pack (.xlsx)",
-                data=build_styled_excel(filtered),
+                data=lambda: build_styled_excel(filtered),
                 file_name=f"SiteRadar_Leads_{datetime.now().strftime('%Y-%m-%d')}.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 width="stretch"
@@ -552,7 +595,7 @@ Best regards,
         if not filtered.empty:
             st.download_button(
                 label="✉️ Download Print-Ready Word Letters (.docx)",
-                data=generate_docx_pack(filtered.reset_index(drop=True), client_company, client_phone),
+                data=lambda: generate_docx_pack(filtered.reset_index(drop=True), client_company, client_phone),
                 file_name=f"SiteRadar_Letters_{datetime.now().strftime('%Y-%m-%d')}.docx",
                 mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 width="stretch"
@@ -571,7 +614,7 @@ try:
         if target_df is None or getattr(target_df, "empty", True):
             return
 
-        cleaned_df, removed_noise_count = clean_leads_dataframe(target_df)
+        cleaned_df, extra_removed = clean_leads_dataframe(target_df)
 
         active_user = str(subscriber_email or "").strip()
         if "@" not in active_user or "member@siteradar.co.uk" in active_user:
@@ -580,7 +623,7 @@ try:
         render_upgrades_panel(
             cleaned_df,
             user_email=active_user,
-            noise_removed=removed_noise_count,
+            noise_removed=(noise_removed + extra_removed),
         )
 
     _run_siteradar_upgrades()
