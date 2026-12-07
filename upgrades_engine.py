@@ -535,6 +535,41 @@ def _split_address_lines(address: str, postcode: str) -> tuple[str, str]:
     return parts[0], ", ".join(parts[1:])
 
 
+def _build_letter_html(
+    builder_company: str,
+    builder_phone: str,
+    builder_email: str,
+    addr_raw: str,
+    postcode: str,
+    proposal_raw: str,
+    date_str: str | None = None,
+) -> str:
+    safe_company = html.escape(builder_company.strip() or "Local Building Specialist")
+    safe_phone = html.escape(builder_phone.strip())
+    safe_email = html.escape(builder_email.strip())
+    safe_addr = html.escape(addr_raw.strip())
+    safe_postcode = html.escape(postcode.strip().upper())
+    safe_proposal = html.escape(proposal_raw.strip() or "your planned building project")
+    today_str = date_str or datetime.now().strftime("%d %B %Y")
+
+    contact_line = " | ".join(
+        [part for part in [f"Tel: {safe_phone}" if safe_phone else "", f"Email: {safe_email}" if safe_email else ""] if part]
+    )
+
+    return f"""
+    <div style="font-family: Arial, sans-serif; font-size: 11pt; line-height: 1.5; padding: 36px; color: #111;">
+        <p><strong>{safe_company}</strong>{("<br>" + contact_line) if contact_line else ""}</p>
+        <p>{today_str}</p>
+        <p>The Homeowner,<br>{safe_addr}<br>{safe_postcode}</p>
+        <p><strong>Re: Your Planned Works at {safe_addr}</strong></p>
+        <p>Dear Homeowner,</p>
+        <p>We noticed your recent planning submission for {safe_proposal} and wanted to introduce ourselves as a local building specialist working in your area.</p>
+        <p>We provide clear, itemised quotations, dependable scheduling, and references from local homeowners. If you are gathering quotes or planning your build timeline, we would be happy to arrange a no-obligation site visit.</p>
+        <p>Kind regards,<br><strong>{safe_company}</strong>{("<br>" + safe_phone) if safe_phone else ""}</p>
+    </div>
+    """
+
+
 def _serialize_leads_batch(selected_leads: pd.DataFrame) -> list[dict]:
     records = []
     for _, row in selected_leads.iterrows():
@@ -648,6 +683,7 @@ def create_mail_order_and_checkout(
                         "product_data": {
                             "name": f"SiteRadar Royal Mail Letter Bundle ({letter_count} Letters)",
                             "description": f"Printed A4 homeowner letters & Royal Mail postage for {builder_company.strip()}",
+                            "tax_code": "txcd_10000000",
                         },
                         "unit_amount": amount_pence,
                     },
@@ -712,9 +748,6 @@ def dispatch_stannp_letters_for_records(
 
     sent_ok = 0
     errors = []
-    safe_company = html.escape(builder_company.strip() or "Local Building Specialist")
-    safe_phone = html.escape(builder_phone.strip())
-    safe_email = html.escape(builder_email.strip())
     today_str = datetime.now().strftime("%d %B %Y")
 
     for rec in records:
@@ -726,26 +759,16 @@ def dispatch_stannp_letters_for_records(
 
         addr1, addr2 = _split_address_lines(addr_raw, postcode)
         proposal_raw = str(rec.get("Description") or rec.get("Trade Categories") or "your planned building project").strip()
-        safe_addr = html.escape(addr_raw)
-        safe_postcode = html.escape(postcode)
-        safe_proposal = html.escape(proposal_raw)
 
-        contact_line = " | ".join(
-            [part for part in [f"Tel: {safe_phone}" if safe_phone else "", f"Email: {safe_email}" if safe_email else ""] if part]
+        letter_html = _build_letter_html(
+            builder_company=builder_company,
+            builder_phone=builder_phone,
+            builder_email=builder_email,
+            addr_raw=addr_raw,
+            postcode=postcode,
+            proposal_raw=proposal_raw,
+            date_str=today_str,
         )
-
-        letter_html = f"""
-        <div style="font-family: Arial, sans-serif; font-size: 11pt; line-height: 1.5; padding: 36px; color: #111;">
-            <p><strong>{safe_company}</strong>{("<br>" + contact_line) if contact_line else ""}</p>
-            <p>{today_str}</p>
-            <p>The Homeowner,<br>{safe_addr}<br>{safe_postcode}</p>
-            <p><strong>Re: Your Planned Works at {safe_addr}</strong></p>
-            <p>Dear Homeowner,</p>
-            <p>We noticed your recent planning application for {safe_proposal} and wanted to introduce ourselves as a local building specialist working in your area.</p>
-            <p>We provide clear, itemised quotations, dependable scheduling, and references from local homeowners. If you are gathering quotes or planning your build timeline, we would be happy to arrange a no-obligation site visit.</p>
-            <p>Kind regards,<br><strong>{safe_company}</strong>{("<br>" + safe_phone) if safe_phone else ""}</p>
-        </div>
-        """
 
         payload = {
             "recipient[firstname]": "The",
@@ -782,7 +805,7 @@ def dispatch_stannp_letters_for_records(
         except Exception as exc:
             errors.append(f"{rec.get('Reference', addr_raw)}: {exc}")
 
-    status_label = f"Dispatched ({sent_ok}/{letter_count})"
+    status_label = f"Dispatched ({sent_ok}/{letter_count})" if sent_ok > 0 else "Paid — Dispatch Failed"
     batch_id = f"STANNP-{datetime.utcnow().strftime('%Y%m%d%H%M%S')}"
 
     if order_id is not None:
@@ -1037,57 +1060,98 @@ def render_upgrades_panel(leads_df: pd.DataFrame, user_email: str = "member@site
             b_phone = col2.text_input("Your Contact Number", placeholder="07700 900123")
             b_email = col3.text_input("Your Reply Email", value=user_email)
 
-            selectable_df = leads_df.head(50).copy().reset_index(drop=True)
-            val_col = "Est. Guide Value (£)" if "Est. Guide Value (£)" in selectable_df.columns else "Est. Value (£)"
-            picker_view = pd.DataFrame({
-                "Send": [False] * len(selectable_df),
-                "Reference": selectable_df["Reference"].astype(str),
-                "Site Address": selectable_df.get("Site Address", "").astype(str),
-                "Postcode": selectable_df.get("Postcode", "").astype(str),
-                "Trade Categories": selectable_df.get("Trade Categories", "").astype(str),
-                "Est. Value (£)": selectable_df[val_col] if val_col in selectable_df.columns else 0,
-            })
+            search_q = st.text_input("Filter Sites by Postcode or Street", placeholder="e.g. CB1, High Street, Extension")
+            filtered_mail_df = leads_df.copy()
+            if search_q.strip():
+                q_low = search_q.strip().lower()
+                mask = filtered_mail_df.apply(
+                    lambda r: q_low in " ".join([
+                        str(r.get("Reference", "")),
+                        str(r.get("Site Address", "")),
+                        str(r.get("Postcode", "")),
+                        str(r.get("Description", "")),
+                        str(r.get("Trade Categories", "")),
+                    ]).lower(),
+                    axis=1,
+                )
+                filtered_mail_df = filtered_mail_df[mask]
 
-            st.caption("Tick the sites you want to post letters to (maximum 20 per batch):")
-            edited_picker = st.data_editor(
-                picker_view,
-                use_container_width=True,
-                hide_index=True,
-                column_config={
-                    "Send": st.column_config.CheckboxColumn("Send Letter", default=False),
-                    "Est. Value (£)": st.column_config.NumberColumn(format="£%d"),
-                },
-                disabled=["Reference", "Site Address", "Postcode", "Trade Categories", "Est. Value (£)"],
-                key="direct_mail_site_picker",
-            )
-
-            chosen_indices = edited_picker.index[edited_picker["Send"] == True].tolist()
-            selected_count = len(chosen_indices)
-
-            if selected_count > 20:
-                st.error(f"You selected {selected_count} sites. Untick {selected_count - 20} site(s) — maximum 20 letters per batch.")
-            elif selected_count > 0:
-                bundle_price = calculate_mail_bundle_price(selected_count)
-                st.caption(f"Selected: **{selected_count} site(s)** | Bundle Total: **£{bundle_price:.2f}** (£1.25/letter — printing, C5 envelope & Royal Mail postage).")
-                if st.button(f"Pay £{bundle_price:.2f} & Send {selected_count} Physical Letter(s)", type="primary"):
-                    if not b_company.strip():
-                        st.warning("Enter your building company name first so it prints on the letterhead.")
-                    else:
-                        chosen_leads_df = selectable_df.loc[chosen_indices]
-                        ok, msg, checkout_url = create_mail_order_and_checkout(
-                            user_email=user_email,
-                            selected_leads=chosen_leads_df,
-                            builder_company=b_company,
-                            builder_phone=b_phone,
-                            builder_email=b_email,
-                        )
-                        if ok and checkout_url:
-                            st.success(msg)
-                            st.link_button("Continue to Stripe Checkout →", checkout_url, type="primary")
-                        else:
-                            st.warning(msg)
+            selectable_df = filtered_mail_df.head(50).copy().reset_index(drop=True)
+            if selectable_df.empty:
+                st.info("No matching sites for that filter.")
             else:
-                st.info("Tick at least 1 site in the table above to calculate your bundle price and checkout.")
+                val_col = "Est. Guide Value (£)" if "Est. Guide Value (£)" in selectable_df.columns else "Est. Value (£)"
+                detected_pcs = [
+                    _extract_uk_postcode(str(r.get("Site Address", "")), str(r.get("Postcode", "")))
+                    for _, r in selectable_df.iterrows()
+                ]
+                picker_view = pd.DataFrame({
+                    "Send": [False] * len(selectable_df),
+                    "Reference": selectable_df["Reference"].astype(str),
+                    "Site Address": selectable_df.get("Site Address", "").astype(str),
+                    "Postcode": detected_pcs,
+                    "Trade Categories": selectable_df.get("Trade Categories", "").astype(str),
+                    "Est. Value (£)": selectable_df[val_col] if val_col in selectable_df.columns else 0,
+                })
+
+                st.caption("Tick the sites you want to post letters to (maximum 20 per batch):")
+                edited_picker = st.data_editor(
+                    picker_view,
+                    use_container_width=True,
+                    hide_index=True,
+                    column_config={
+                        "Send": st.column_config.CheckboxColumn("Send Letter", default=False),
+                        "Est. Value (£)": st.column_config.NumberColumn(format="£%d"),
+                    },
+                    disabled=["Reference", "Site Address", "Postcode", "Trade Categories", "Est. Value (£)"],
+                    key="direct_mail_site_picker",
+                )
+
+                chosen_indices = edited_picker.index[edited_picker["Send"] == True].tolist()
+                selected_count = len(chosen_indices)
+
+                if selected_count > 20:
+                    st.error(f"You selected {selected_count} sites. Untick {selected_count - 20} site(s) — maximum 20 letters per batch.")
+                elif selected_count > 0:
+                    bundle_price = calculate_mail_bundle_price(selected_count)
+                    chosen_leads_df = selectable_df.loc[chosen_indices]
+                    missing_pc = [
+                        str(r.get("Reference", "Lead"))
+                        for _, r in chosen_leads_df.iterrows()
+                        if not _extract_uk_postcode(str(r.get("Site Address", "")), str(r.get("Postcode", "")))
+                    ]
+                    if missing_pc:
+                        st.warning(f"Warning: Missing UK postcode on {', '.join(missing_pc[:5])} — Stannp requires a valid postcode to post.")
+
+                    with st.expander("Preview Homeowner Letter"):
+                        sample_row = chosen_leads_df.iloc[0]
+                        sample_addr = str(sample_row.get("Site Address", ""))
+                        sample_pc = _extract_uk_postcode(sample_addr, str(sample_row.get("Postcode", "")))
+                        sample_prop = str(sample_row.get("Description") or sample_row.get("Trade Categories") or "your planned building project")
+                        st.markdown(
+                            _build_letter_html(b_company, b_phone, b_email, sample_addr, sample_pc, sample_prop),
+                            unsafe_allow_html=True,
+                        )
+
+                    st.caption(f"Selected: **{selected_count} site(s)** | Bundle Total: **£{bundle_price:.2f}** (£1.25/letter — printing, C5 envelope & Royal Mail postage).")
+                    if st.button(f"Pay £{bundle_price:.2f} & Send {selected_count} Physical Letter(s)", type="primary"):
+                        if not b_company.strip():
+                            st.warning("Enter your building company name first so it prints on the letterhead.")
+                        else:
+                            ok, msg, checkout_url = create_mail_order_and_checkout(
+                                user_email=user_email,
+                                selected_leads=chosen_leads_df,
+                                builder_company=b_company,
+                                builder_phone=b_phone,
+                                builder_email=b_email,
+                            )
+                            if ok and checkout_url:
+                                st.success(msg)
+                                st.link_button("Continue to Stripe Checkout →", checkout_url, type="primary")
+                            else:
+                                st.warning(msg)
+                else:
+                    st.info("Tick at least 1 site in the table above to calculate your bundle price and checkout.")
 
         orders_df = _read_sql_df(
             """
