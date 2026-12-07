@@ -1,4 +1,5 @@
 import html
+import json
 import os
 import re
 import sqlite3
@@ -36,6 +37,10 @@ def _get_secret(key: str, default: str = "") -> str:
     except Exception:
         pass
     return os.getenv(key, default).strip()
+
+
+def _get_stripe_key() -> str:
+    return _get_secret("STRIPE_SECRET_KEY", "") or _get_secret("STRIPE_API_KEY", "")
 
 
 def _get_database_url() -> str:
@@ -94,6 +99,9 @@ class _DbConnection:
 
     def commit(self):
         self._conn.commit()
+
+    def rollback(self):
+        self._conn.rollback()
 
     def close(self):
         self._conn.close()
@@ -189,6 +197,24 @@ def init_upgrades_db():
                 created_at TEXT
             )
         """)
+
+        # Safe column migrations if direct_mail_orders already existed
+        extra_cols = [
+            "ALTER TABLE direct_mail_orders ADD COLUMN builder_company TEXT DEFAULT ''",
+            "ALTER TABLE direct_mail_orders ADD COLUMN builder_phone TEXT DEFAULT ''",
+            "ALTER TABLE direct_mail_orders ADD COLUMN builder_email TEXT DEFAULT ''",
+            "ALTER TABLE direct_mail_orders ADD COLUMN leads_json TEXT DEFAULT '[]'",
+            "ALTER TABLE direct_mail_orders ADD COLUMN stripe_session_id TEXT DEFAULT ''",
+        ]
+        for stmt in extra_cols:
+            try:
+                cur.execute(stmt)
+                conn.commit()
+            except Exception:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
 
         conn.commit()
     finally:
@@ -498,6 +524,18 @@ def _extract_uk_postcode(address: str, explicit_postcode: str = "") -> str:
     return m.group(1).upper() if m else ""
 
 
+def _split_address_lines(address: str, postcode: str) -> tuple[str, str]:
+    cleaned = str(address or "").strip()
+    if postcode:
+        cleaned = re.sub(re.escape(postcode), "", cleaned, flags=re.IGNORECASE).strip(" ,")
+    parts = [p.strip() for p in cleaned.split(",") if p.strip()]
+    if not parts:
+        return cleaned, ""
+    if len(parts) == 1:
+        return parts[0], ""
+    return parts[0], ", ".join(parts[1:])
+
+
 def _serialize_leads_batch(selected_leads: pd.DataFrame) -> list[dict]:
     records = []
     for _, row in selected_leads.iterrows():
@@ -527,7 +565,7 @@ def create_mail_order_and_checkout(
     so payment is collected before letters are sent via Stannp.
     """
     init_upgrades_db()
-    stripe_key = _get_secret("STRIPE_SECRET_KEY", "")
+    stripe_key = _get_stripe_key()
     app_url = _get_secret("APP_URL", "https://siteradar-uk.streamlit.app/").rstrip("/")
 
     batch_records = _serialize_leads_batch(selected_leads)
@@ -591,7 +629,7 @@ def create_mail_order_and_checkout(
     if not HAS_STRIPE or not stripe_key:
         return (
             False,
-            "STRIPE_SECRET_KEY is not configured yet. Add STRIPE_SECRET_KEY to Streamlit Secrets so customers can pay £25 before dispatch.",
+            "STRIPE_SECRET_KEY / STRIPE_API_KEY is not configured yet. Add it to Streamlit Secrets so customers can pay before dispatch.",
             None,
         )
 
@@ -639,7 +677,7 @@ def create_mail_order_and_checkout(
     finally:
         conn.close()
 
-    return True, "Redirecting to Stripe Checkout...", session.url
+    return True, "Checkout ready — click below to complete payment and dispatch letters.", session.url
 
 
 def dispatch_stannp_letters_for_records(
@@ -688,6 +726,7 @@ def dispatch_stannp_letters_for_records(
             errors.append(f"{rec.get('Reference', 'Lead')}: missing street address or UK postcode")
             continue
 
+        addr1, addr2 = _split_address_lines(addr_raw, postcode)
         proposal_raw = str(rec.get("Description") or rec.get("Trade Categories") or "your planned building project").strip()
         safe_addr = html.escape(addr_raw)
         safe_postcode = html.escape(postcode)
@@ -710,19 +749,23 @@ def dispatch_stannp_letters_for_records(
         </div>
         """
 
+        payload = {
+            "recipient[firstname]": "The",
+            "recipient[lastname]": "Homeowner",
+            "recipient[address1]": addr1,
+            "recipient[postcode]": postcode,
+            "recipient[country]": "GB",
+            "template": letter_html,
+            "duplex": "false",
+        }
+        if addr2:
+            payload["recipient[address2]"] = addr2
+
         try:
             resp = requests.post(
                 "https://dash.stannp.com/api/v1/letters/create",
                 auth=(api_key, ""),
-                data={
-                    "recipient[firstname]": "The",
-                    "recipient[lastname]": "Homeowner",
-                    "recipient[address1]": addr_raw,
-                    "recipient[postcode]": postcode,
-                    "recipient[country]": "GB",
-                    "template": letter_html,
-                    "duplex": "false",
-                },
+                data=payload,
                 timeout=20,
             )
             if resp.status_code in (200, 201):
@@ -805,7 +848,7 @@ def handle_paid_mail_redirect():
     except ValueError:
         return
 
-    stripe_key = _get_secret("STRIPE_SECRET_KEY", "")
+    stripe_key = _get_stripe_key()
     if not HAS_STRIPE or not stripe_key:
         st.warning("Stripe key missing; could not verify mail order payment automatically.")
         return
