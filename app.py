@@ -90,7 +90,7 @@ active_label = f"Admin Console ({subscriber_email})" if is_admin else f"SiteRada
 
 REGIONAL_CENTRES = {
     "Norfolk & Norwich (NR / Great Yarmouth / Broads)": (52.6309, 1.3800, 45),
-    "West Norfolk & King's Lynn (PE30–PE38)": (52.7517, 0.3956, 30),
+    "West Norfolk & King's Lynn (PE30–PE38)": (52.7517, 0.3956, 35),
     "Suffolk & Ipswich (IP / CO)": (52.0567, 1.1482, 32),
     "Cambridgeshire & Peterborough (CB / PE)": (52.2053, 0.1218, 28),
     "Essex — Chelmsford & Mid-Essex (CM)": (51.7356, 0.4685, 22),
@@ -209,45 +209,39 @@ def load_indexed_database() -> pd.DataFrame:
 
 def _fetch_live_planit(region_name: str, days_back: int) -> tuple[pd.DataFrame, int]:
     lat, lng, radius_km = REGIONAL_CENTRES[region_name]
-    start_date = (datetime.now() - timedelta(days=days_back)).strftime("%Y-%m-%d")
+    cutoff_date = (datetime.now() - timedelta(days=days_back)).strftime("%Y-%m-%d")
     url = "https://www.planit.org.uk/api/applics/json"
 
-    all_records = []
-    for page in (1, 2):
-        records = None
-        for attempt in range(2):
-            try:
-                resp = requests.get(
-                    url,
-                    params={
-                        "lat": lat,
-                        "lng": lng,
-                        "krad": radius_km,
-                        "start_date": start_date,
-                        "pg_sz": 200,
-                        "pg": page,
-                    },
-                    headers={"User-Agent": "SiteRadarUK/1.0"},
-                    timeout=12,
-                )
-                if resp.status_code == 200:
-                    records = resp.json().get("records", [])
-                    break
-            except Exception:
-                if attempt == 0:
-                    time.sleep(0.5)
-        if not records:
-            break
-        all_records.extend(records)
-        if len(records) < 200:
-            break
+    records = None
+    for attempt in range(2):
+        try:
+            resp = requests.get(
+                url,
+                params={
+                    "lat": lat,
+                    "lng": lng,
+                    "krad": radius_km,
+                    "pg_sz": 200,
+                },
+                headers={"User-Agent": "SiteRadarUK/1.0"},
+                timeout=12,
+            )
+            if resp.status_code == 200:
+                records = resp.json().get("records", [])
+                break
+        except Exception:
+            if attempt == 0:
+                time.sleep(0.5)
 
-    if not all_records:
+    if not records:
         return pd.DataFrame(), 0
 
     leads = []
     removed = 0
-    for rec in all_records:
+    for rec in records:
+        filed = str(rec.get("start_date") or "")
+        if filed and filed < cutoff_date:
+            continue
         status = str(rec.get("app_state") or "Undecided")
         if any(b in status.lower() for b in ["withdrawn", "refused", "rejected", "invalid"]):
             removed += 1
@@ -275,7 +269,7 @@ def _fetch_live_planit(region_name: str, days_back: int) -> tuple[pd.DataFrame, 
             "Reference": str(rec.get("name") or ""),
             "Stage": "Approved (Ready to Build)" if is_app else "Submitted (Quote Window)",
             "Supply Timing": phase,
-            "Filed Date": str(rec.get("start_date") or ""),
+            "Filed Date": filed,
             "Trade Categories": trade_str,
             "Est. Guide Value (£)": est_val,
             "Site Address": addr,
@@ -293,7 +287,6 @@ def _fetch_live_planit(region_name: str, days_back: int) -> tuple[pd.DataFrame, 
 @st.cache_data(ttl=1800, show_spinner=False)
 def _get_region_leads_cached(region_name: str, days_back: int, db_mtime: float) -> tuple[pd.DataFrame, int, bool]:
     base_df = _load_indexed_database_cached(db_mtime)
-    # Match exact region or legacy prefix (e.g., "Norfolk & Norwich") so renamed territories retain CSV rows
     short_prefix = region_name.split("(")[0].strip()
     if not base_df.empty and "Region" in base_df.columns:
         reg_df = base_df[
@@ -467,7 +460,7 @@ with st.sidebar:
     st.markdown(f"**License:** `{active_label}`")
     st.markdown("---")
     st.markdown("### 📍 Search Controls")
-    days_window = st.slider("Lookback Window (Days)", min_value=3, max_value=30, value=21, key="sr_days_window")
+    days_window = st.slider("Lookback Window (Days)", min_value=7, max_value=60, value=30, key="sr_days_window")
     postcode_search = st.text_input("Postcode Prefix (e.g. NR7, OX1, B1)", "", key="sr_postcode_prefix").strip().upper()
 
     if st.button("🔄 Refresh Live Feed", use_container_width=True):
@@ -491,7 +484,10 @@ with st.spinner("Loading territory planning intelligence..."):
 value_col = "Est. Guide Value (£)" if "Est. Guide Value (£)" in df.columns else "Est. Value (£)"
 
 if df.empty:
-    st.info("No matching projects found for this territory yet. Try increasing the Lookback Window in the sidebar or switching territories.")
+    st.info(
+        "No matching projects found for this territory over the selected window yet. "
+        "Try sliding Lookback Window in the sidebar up to 45–60 days, clicking Refresh Live Feed, or switching territories."
+    )
 else:
     f1, f2, f3 = st.columns([1.2, 1.8, 1])
     with f1:
