@@ -72,6 +72,13 @@ st.markdown("""
         color: #FFFFFF !important;
         border-color: #1D4ED8 !important;
     }
+    .brief-box {
+        background: #F8FAFC;
+        border: 1px solid #E2E8F0;
+        border-radius: 10px;
+        padding: 14px 18px;
+        margin-bottom: 14px;
+    }
 </style>
 """, unsafe_allow_html=True)
 
@@ -459,9 +466,13 @@ def generate_docx_pack(df_export, sender_company, sender_phone):
 with st.sidebar:
     st.markdown(f"**License:** `{active_label}`")
     st.markdown("---")
-    st.markdown("### 📍 Search Controls")
-    days_window = st.slider("Lookback Window (Days)", min_value=7, max_value=60, value=30, key="sr_days_window")
+    st.markdown("### 📍 Search & Outreach Settings")
     postcode_search = st.text_input("Postcode Prefix (e.g. NR7, OX1, B1)", "", key="sr_postcode_prefix").strip().upper()
+    priority_filter = st.selectbox(
+        "Lead Priority View",
+        ["All Verified Leads", "High-Value Jobs (£50k+)", "Named Architect Leads Only"],
+        key="sr_priority_view",
+    )
 
     if st.button("🔄 Refresh Live Feed", use_container_width=True):
         _get_region_leads_cached.clear()
@@ -471,12 +482,22 @@ with st.sidebar:
         client_company = st.text_input("Contractor Company Name", "Your Company Name Ltd", key="sr_client_company")
         client_phone = st.text_input("Contractor Phone Number", "07700 900123", key="sr_client_phone")
 
-selected_region = st.selectbox(
-    "📍 Select UK Territory (34 Regions Available)",
-    list(REGIONAL_CENTRES.keys()),
-    index=0,
-    key="sr_selected_region",
-)
+top_c1, top_c2 = st.columns([2.3, 1.2])
+with top_c1:
+    selected_region = st.selectbox(
+        "📍 Select UK Territory (34 Regions Available)",
+        list(REGIONAL_CENTRES.keys()),
+        index=0,
+        key="sr_selected_region",
+    )
+with top_c2:
+    days_window = st.select_slider(
+        "📅 Lookback Window",
+        options=[7, 14, 21, 30, 45, 60],
+        value=30,
+        format_func=lambda d: f"Last {d} days",
+        key="sr_days_window_main",
+    )
 
 with st.spinner("Loading territory planning intelligence..."):
     df, noise_removed = get_region_leads(selected_region, days_window)
@@ -485,8 +506,8 @@ value_col = "Est. Guide Value (£)" if "Est. Guide Value (£)" in df.columns els
 
 if df.empty:
     st.info(
-        "No matching projects found for this territory over the selected window yet. "
-        "Try sliding Lookback Window in the sidebar up to 45–60 days, clicking Refresh Live Feed, or switching territories."
+        f"No matching physical build projects found in **{selected_region}** over the **last {days_window} days**. "
+        "Slide **Lookback Window** right above to **Last 45 days** or **Last 60 days**, or select another territory."
     )
 else:
     f1, f2, f3 = st.columns([1.2, 1.8, 1])
@@ -522,74 +543,83 @@ else:
         filtered = filtered[filtered["Stage"] == stage_filter]
     if postcode_search:
         filtered = filtered[filtered["Postcode"].astype(str).str.startswith(postcode_search, na=False)]
+    if priority_filter == "High-Value Jobs (£50k+)" and value_col in filtered.columns:
+        filtered = filtered[pd.to_numeric(filtered[value_col], errors="coerce").fillna(0) >= 50000]
+    elif priority_filter == "Named Architect Leads Only" and "Architect / Agent" in filtered.columns:
+        filtered = filtered[filtered["Architect / Agent"] != "Homeowner Direct"]
 
     st.caption(
         f"Showing **{len(filtered):,}** verified leads in **{selected_region}** "
         f"(last {days_window} days • filtered out {noise_removed} non-build/excluded records)."
     )
 
+    if len(filtered) < 12 and days_window < 60:
+        st.caption("💡 Tip: Want a wider pool of projects in this area? Slide **Lookback Window** above to **Last 45 days** or **Last 60 days**.")
+
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("Verified Construction Leads", f"{len(filtered):,}")
-    m2.metric("Est. Territory Guide Pipeline", f"£{filtered[value_col].sum():,.0f}")
-    m3.metric("Local Councils Covered", f"{filtered['Council'].nunique()}")
-    m4.metric("Named Architects / Agents", f"{(filtered['Architect / Agent'] != 'Homeowner Direct').sum()}")
+    m2.metric("Est. Territory Guide Pipeline", f"£{filtered[value_col].sum():,.0f}" if not filtered.empty else "£0")
+    m3.metric("Local Councils Covered", f"{filtered['Council'].nunique()}" if not filtered.empty else "0")
+    m4.metric("Named Architects / Agents", f"{(filtered['Architect / Agent'] != 'Homeowner Direct').sum()}" if not filtered.empty else "0")
 
-    tab1, tab2, tab3, tab4 = st.tabs([
-        "📋 Live Tender Feed",
-        "🏛️ Architect & Agent Leaderboard",
-        "🗺️ Territory Map",
-        "✉️ Homeowner & Architect Outreach",
-    ])
+    if filtered.empty:
+        st.info("No leads match your active filters. Try widening the Lookback Window or clearing one of the filters above.")
+    else:
+        tab1, tab2, tab3, tab4 = st.tabs([
+            "📋 Live Tender Feed",
+            "🏛️ Architect & Agent Leaderboard",
+            "🗺️ Territory Map",
+            "✉️ Homeowner & Architect Outreach",
+        ])
 
-    with tab1:
-        display_df = filtered.drop(columns=["lat", "lon"], errors="ignore")
-        st.dataframe(
-            display_df,
-            width="stretch",
-            hide_index=True,
-            column_config={
-                value_col: st.column_config.NumberColumn(format="£%d"),
-                "Inspect Site": st.column_config.LinkColumn("Street View", display_text="📍 Inspect Site"),
-                "Portal Link": st.column_config.LinkColumn("Council File", display_text="📄 View Plans"),
-            },
-        )
-
-    with tab2:
-        st.markdown("#### Top Active Architectural Practices & Planning Agents")
-        st.caption("Contact these practices directly to join their preferred local builder and subcontractor tender lists.")
-        arch_df = filtered[filtered["Architect / Agent"] != "Homeowner Direct"]
-        if arch_df.empty:
-            st.info("No named architectural practices found in this filtered subset.")
-        else:
-            leaderboard = (
-                arch_df.groupby("Architect / Agent", as_index=False)
-                .agg(
-                    Active_Applications=("Reference", "count"),
-                    Total_Pipeline_Value=(value_col, "sum"),
-                    Councils_Active=("Council", lambda x: ", ".join(sorted(set(x)))),
-                    Project_Types=("Trade Categories", lambda x: ", ".join(sorted(set(x)))),
-                )
-                .sort_values(by=["Active_Applications", "Total_Pipeline_Value"], ascending=False)
-            )
+        with tab1:
+            display_df = filtered.drop(columns=["lat", "lon"], errors="ignore")
             st.dataframe(
-                leaderboard,
+                display_df,
                 width="stretch",
                 hide_index=True,
-                column_config={"Total_Pipeline_Value": st.column_config.NumberColumn("Total Guide Pipeline (£)", format="£%d")},
+                column_config={
+                    value_col: st.column_config.NumberColumn(format="£%d"),
+                    "Inspect Site": st.column_config.LinkColumn("Street View", display_text="📍 Inspect Site"),
+                    "Portal Link": st.column_config.LinkColumn("Council File", display_text="📄 View Plans"),
+                },
             )
 
-    with tab3:
-        map_df = filtered.copy()
-        map_df["lat"] = pd.to_numeric(map_df["lat"], errors="coerce")
-        map_df["lon"] = pd.to_numeric(map_df["lon"], errors="coerce")
-        map_df = map_df.dropna(subset=["lat", "lon"])
-        if not map_df.empty:
-            st.map(map_df[["lat", "lon"]], zoom=9)
-        else:
-            st.info("Map coordinates unavailable for this filter selection.")
+        with tab2:
+            st.markdown("#### Top Active Architectural Practices & Planning Agents")
+            st.caption("Contact these practices directly to join their preferred local builder and subcontractor tender lists.")
+            arch_df = filtered[filtered["Architect / Agent"] != "Homeowner Direct"]
+            if arch_df.empty:
+                st.info("No named architectural practices found in this filtered subset.")
+            else:
+                leaderboard = (
+                    arch_df.groupby("Architect / Agent", as_index=False)
+                    .agg(
+                        Active_Applications=("Reference", "count"),
+                        Total_Pipeline_Value=(value_col, "sum"),
+                        Councils_Active=("Council", lambda x: ", ".join(sorted(set(x)))),
+                        Project_Types=("Trade Categories", lambda x: ", ".join(sorted(set(x)))),
+                    )
+                    .sort_values(by=["Active_Applications", "Total_Pipeline_Value"], ascending=False)
+                )
+                st.dataframe(
+                    leaderboard,
+                    width="stretch",
+                    hide_index=True,
+                    column_config={"Total_Pipeline_Value": st.column_config.NumberColumn("Total Guide Pipeline (£)", format="£%d")},
+                )
 
-    with tab4:
-        if not filtered.empty:
+        with tab3:
+            map_df = filtered.copy()
+            map_df["lat"] = pd.to_numeric(map_df["lat"], errors="coerce")
+            map_df["lon"] = pd.to_numeric(map_df["lon"], errors="coerce")
+            map_df = map_df.dropna(subset=["lat", "lon"])
+            if not map_df.empty:
+                st.map(map_df[["lat", "lon"]], zoom=9)
+            else:
+                st.info("Map coordinates unavailable for this filter selection.")
+
+        with tab4:
             sample_idx = st.selectbox(
                 "Select a project to generate Homeowner Letter + Architect B2B Pitch:",
                 options=filtered.index.tolist(),
@@ -597,6 +627,15 @@ else:
                 key=f"sr_outreach_sample_{selected_region}",
             )
             row = filtered.loc[sample_idx]
+            st.markdown(
+                f"""<div class="brief-box">
+                    <strong>Site Brief:</strong> {row['Site Address']} ({row['Postcode'] or 'Postcode on file'}) &bull;
+                    <strong>Ref:</strong> {row['Reference']} ({row['Council']}) &bull;
+                    <strong>Guide Value:</strong> £{int(row[value_col] or 0):,} &bull;
+                    <strong>Timing:</strong> {row['Supply Timing']}
+                </div>""",
+                unsafe_allow_html=True,
+            )
             c_left, c_right = st.columns(2)
             with c_left:
                 st.markdown("**1. Direct-to-Homeowner Letter (Post / Letterbox Drop)**")
@@ -635,10 +674,9 @@ Best regards,
 {client_company}
 {client_phone}""", language="text")
 
-    st.markdown("---")
-    dl1, dl2, dl3, _ = st.columns([1.1, 1.3, 1.0, 1.0])
-    with dl1:
-        if not filtered.empty:
+        st.markdown("---")
+        dl1, dl2, dl3, _ = st.columns([1.1, 1.3, 1.0, 1.0])
+        with dl1:
             st.download_button(
                 label="📊 Download Branded Excel Pack (.xlsx)",
                 data=lambda: build_styled_excel(filtered),
@@ -646,8 +684,7 @@ Best regards,
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 width="stretch",
             )
-    with dl2:
-        if not filtered.empty:
+        with dl2:
             st.download_button(
                 label="✉️ Download Print-Ready Word Letters (.docx)",
                 data=lambda: generate_docx_pack(filtered.reset_index(drop=True), client_company, client_phone),
@@ -655,8 +692,7 @@ Best regards,
                 mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 width="stretch",
             )
-    with dl3:
-        if not filtered.empty:
+        with dl3:
             csv_bytes = filtered.drop(columns=["lat", "lon"], errors="ignore").to_csv(index=False).encode("utf-8")
             st.download_button(
                 label="📄 Quick CSV",
