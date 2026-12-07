@@ -32,6 +32,12 @@ UK_POSTCODE_RE = re.compile(r"\b([A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2})\b", re.IGNOR
 
 def _get_secret(key: str, default: str = "") -> str:
     try:
+        val = st.secrets.get(key)
+        if val is not None and str(val).strip():
+            return str(val).strip()
+    except Exception:
+        pass
+    try:
         if key in st.secrets and st.secrets[key] is not None:
             return str(st.secrets[key]).strip()
     except Exception:
@@ -570,6 +576,33 @@ def _build_letter_html(
     """
 
 
+def _build_stannp_payload(
+    addr1: str,
+    addr2: str,
+    postcode: str,
+    letter_html: str,
+    test_mode: bool = False,
+) -> dict:
+    template_id = _get_secret("STANNP_TEMPLATE_ID", "")
+    payload = {
+        "recipient[firstname]": "The",
+        "recipient[lastname]": "Homeowner",
+        "recipient[address1]": addr1,
+        "recipient[postcode]": postcode,
+        "recipient[country]": "GB",
+        "duplex": "false",
+    }
+    if addr2:
+        payload["recipient[address2]"] = addr2
+    if template_id.isdigit():
+        payload["template"] = template_id
+    else:
+        payload["html"] = letter_html
+    if test_mode:
+        payload["test"] = "true"
+    return payload
+
+
 def _serialize_leads_batch(selected_leads: pd.DataFrame) -> list[dict]:
     records = []
     for _, row in selected_leads.iterrows():
@@ -770,17 +803,13 @@ def dispatch_stannp_letters_for_records(
             date_str=today_str,
         )
 
-        payload = {
-            "recipient[firstname]": "The",
-            "recipient[lastname]": "Homeowner",
-            "recipient[address1]": addr1,
-            "recipient[postcode]": postcode,
-            "recipient[country]": "GB",
-            "template": letter_html,
-            "duplex": "false",
-        }
-        if addr2:
-            payload["recipient[address2]"] = addr2
+        payload = _build_stannp_payload(
+            addr1=addr1,
+            addr2=addr2,
+            postcode=postcode,
+            letter_html=letter_html,
+            test_mode=False,
+        )
 
         try:
             resp = requests.post(
@@ -1170,18 +1199,13 @@ def render_upgrades_panel(leads_df: pd.DataFrame, user_email: str = "member@site
                                     postcode=test_rec["Postcode"],
                                     proposal_raw=test_rec["Description"] or test_rec["Trade Categories"],
                                 )
-                                payload = {
-                                    "recipient[firstname]": "The",
-                                    "recipient[lastname]": "Homeowner",
-                                    "recipient[address1]": addr1,
-                                    "recipient[postcode]": test_rec["Postcode"],
-                                    "recipient[country]": "GB",
-                                    "template": test_html,
-                                    "duplex": "false",
-                                    "test": "true",
-                                }
-                                if addr2:
-                                    payload["recipient[address2]"] = addr2
+                                payload = _build_stannp_payload(
+                                    addr1=addr1,
+                                    addr2=addr2,
+                                    postcode=test_rec["Postcode"],
+                                    letter_html=test_html,
+                                    test_mode=True,
+                                )
                                 resp = requests.post(
                                     "https://api-eu1.stannp.com/v1/letters/create",
                                     auth=(api_key, ""),
