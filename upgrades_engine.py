@@ -1179,47 +1179,6 @@ def render_upgrades_panel(leads_df: pd.DataFrame, user_email: str = "member@site
                                 st.link_button("Continue to Stripe Checkout →", checkout_url, type="primary")
                             else:
                                 st.warning(msg)
-
-                    # TEMPORARY DRY-RUN TEST BUTTON (Remove after verifying proof PDF)
-                    if st.button("Run Free Stannp Demo Test (No Charge / No Post)"):
-                        if not b_company.strip():
-                            st.warning("Enter your building company name first.")
-                        else:
-                            api_key = _get_secret("STANNP_API_KEY", "")
-                            if not api_key:
-                                st.error("STANNP_API_KEY is missing in Streamlit Secrets.")
-                            else:
-                                test_rec = _serialize_leads_batch(chosen_leads_df.head(1))[0]
-                                addr1, addr2 = _split_address_lines(test_rec["Site Address"], test_rec["Postcode"])
-                                test_html = _build_letter_html(
-                                    builder_company=b_company,
-                                    builder_phone=b_phone,
-                                    builder_email=b_email,
-                                    addr_raw=test_rec["Site Address"],
-                                    postcode=test_rec["Postcode"],
-                                    proposal_raw=test_rec["Description"] or test_rec["Trade Categories"],
-                                )
-                                payload = _build_stannp_payload(
-                                    addr1=addr1,
-                                    addr2=addr2,
-                                    postcode=test_rec["Postcode"],
-                                    letter_html=test_html,
-                                    test_mode=True,
-                                )
-                                resp = requests.post(
-                                    "https://api-eu1.stannp.com/v1/letters/create",
-                                    auth=(api_key, ""),
-                                    data=payload,
-                                    timeout=20,
-                                )
-                                if resp.status_code in (200, 201):
-                                    body = resp.json()
-                                    pdf_url = body.get("data", {}).get("pdf", "")
-                                    st.success("Stannp API connected & verified! Zero charge, no physical mail posted.")
-                                    if pdf_url:
-                                        st.link_button("Open Sample Proof PDF →", pdf_url)
-                                else:
-                                    st.error(f"Stannp API error ({resp.status_code}): {resp.text}")
                 else:
                     st.info("Tick at least 1 site in the table above to calculate your bundle price and checkout.")
 
