@@ -338,54 +338,67 @@ def _fetch_live_planit(
     region_name: str,
     days_back: int = 45,
     approved_only: bool = False,
-) -> tuple[pd.DataFrame, int]:
+) -> tuple[pd.DataFrame, int, str]:
     lat, lng, radius_km = REGIONAL_CENTRES[region_name]
     url = "https://www.planit.org.uk/api/applics/json"
 
     if approved_only:
-        # Applications approved recently were typically filed 45–180 days ago
         start_str = (datetime.now() - timedelta(days=180)).strftime("%Y-%m-%d")
-        end_str = (datetime.now() - timedelta(days=45)).strftime("%Y-%m-%d")
+        end_str = datetime.now().strftime("%Y-%m-%d")
+        query_states = ["Permitted", "Conditions"]
+    else:
+        start_str = (datetime.now() - timedelta(days=days_back)).strftime("%Y-%m-%d")
+        end_str = datetime.now().strftime("%Y-%m-%d")
+        query_states = [None]
+
+    raw_records = []
+    seen_uids = set()
+    debug_notes = []
+
+    for state in query_states:
         params = {
             "lat": lat,
             "lng": lng,
-            "krad": radius_km,
+            "krad": min(radius_km, 30),  # PlanIt can time out on very large radii
             "start_date": start_str,
             "end_date": end_str,
-            "pg_sz": 300,
-        }
-    else:
-        cutoff_date = (datetime.now() - timedelta(days=days_back)).strftime("%Y-%m-%d")
-        params = {
-            "lat": lat,
-            "lng": lng,
-            "krad": radius_km,
-            "start_date": cutoff_date,
             "pg_sz": 200,
         }
+        if state:
+            params["app_state"] = state
 
-    records = None
-    for attempt in range(2):
-        try:
-            resp = requests.get(
-                url,
-                params=params,
-                headers={"User-Agent": "SiteRadarUK/1.0"},
-                timeout=15,
-            )
-            if resp.status_code == 200:
-                records = resp.json().get("records", [])
-                break
-        except Exception:
-            if attempt == 0:
-                time.sleep(0.5)
+        for attempt in range(2):
+            try:
+                resp = requests.get(
+                    url,
+                    params=params,
+                    headers={"User-Agent": "SiteRadarUK/1.0"},
+                    timeout=18,
+                )
+                if resp.status_code == 200:
+                    recs = resp.json().get("records", [])
+                    debug_notes.append(f"{state or 'All'}: 200 OK ({len(recs)} raw)")
+                    for r in recs:
+                        uid = r.get("uid") or r.get("name")
+                        if uid and uid not in seen_uids:
+                            seen_uids.add(uid)
+                            raw_records.append(r)
+                    break
+                else:
+                    debug_notes.append(f"{state or 'All'}: HTTP {resp.status_code}")
+            except Exception as e:
+                debug_notes.append(f"{state or 'All'}: {type(e).__name__}")
+                if attempt == 0:
+                    time.sleep(0.6)
 
-    if not records:
-        return pd.DataFrame(), 0
+    debug_str = " | ".join(debug_notes)
+
+    if not raw_records:
+        return pd.DataFrame(), 0, debug_str
 
     leads = []
     removed = 0
-    for rec in records:
+    for rec in raw_records:
         filed = str(rec.get("start_date") or "")
         decided = str(rec.get("decided_date") or "")
 
@@ -438,7 +451,7 @@ def _fetch_live_planit(
             "lat": rec.get("location_y"),
             "lon": rec.get("location_x"),
         })
-    return pd.DataFrame(leads), removed
+    return pd.DataFrame(leads), removed, debug_str
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
@@ -446,7 +459,7 @@ def _get_region_leads_cached(
     region_name: str,
     db_mtime: float,
     approved_only: bool = False,
-) -> tuple[pd.DataFrame, int, bool]:
+) -> tuple[pd.DataFrame, int, bool, str]:
     base_df = _load_indexed_database_cached(db_mtime)
     short_prefix = region_name.split("(")[0].strip()
     if not base_df.empty and "Region" in base_df.columns:
@@ -459,7 +472,7 @@ def _get_region_leads_cached(
 
     reg_df, rem_csv = _rescore_cached_df(reg_df)
 
-    live_df, rem_live = _fetch_live_planit(region_name, days_back=45, approved_only=approved_only)
+    live_df, rem_live, debug_str = _fetch_live_planit(region_name, days_back=45, approved_only=approved_only)
     had_live = not live_df.empty
     if had_live:
         combined = pd.concat([live_df, reg_df], ignore_index=True)
@@ -476,12 +489,13 @@ def _get_region_leads_cached(
             combined = combined.sort_values(by=sort_col, ascending=False, na_position="last")
 
     result_df = combined.drop(columns=["Region"], errors="ignore").reset_index(drop=True)
-    return result_df, (rem_csv + rem_live), had_live
+    return result_df, (rem_csv + rem_live), had_live, debug_str
 
 
 def get_region_leads(region_name: str, approved_only: bool = False) -> tuple[pd.DataFrame, int]:
     db_mtime = os.path.getmtime("uk_leads.csv.gz") if os.path.exists("uk_leads.csv.gz") else 0.0
-    result_df, removed, had_live = _get_region_leads_cached(region_name, db_mtime, approved_only)
+    result_df, removed, had_live, debug_str = _get_region_leads_cached(region_name, db_mtime, approved_only)
+    st.session_state["planit_debug"] = debug_str
     if result_df.empty or not had_live:
         _get_region_leads_cached.clear()
     return result_df, removed
@@ -672,7 +686,7 @@ with st.sidebar:
         "✅ Scan Approved Only",
         value=False,
         key="sr_approved_only",
-        help="Scans applications filed 45–180 days ago and returns only Permitted / Approved decisions.",
+        help="Scans applications from the last 180 days and returns only Permitted / Approved decisions.",
     )
     postcode_search = st.text_input("Postcode Prefix (e.g. NR31, NR7, CB1)", "", key="sr_postcode_prefix").strip().upper()
     priority_filter = st.selectbox(
@@ -723,6 +737,8 @@ if df.empty:
         f"No matching {'approved ' if approved_only else ''}physical build projects currently indexed for **{selected_region}**. "
         "Try clicking **Refresh Live Territory Feed** in the sidebar or selecting another UK territory above."
     )
+    if st.session_state.get("planit_debug"):
+        st.caption(f"PlanIt API status: `{st.session_state['planit_debug']}`")
 else:
     st.markdown('<div class="toolbar-card">', unsafe_allow_html=True)
     f1, f2, f3, f4 = st.columns([1.15, 1.55, 1.0, 1.2])
