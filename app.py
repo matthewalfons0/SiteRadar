@@ -29,9 +29,40 @@ st.markdown("""
 <style>
     #MainMenu {visibility: hidden;}
     footer {visibility: hidden;}
-    [data-testid="stToolbar"] {visibility: hidden;}
+    /* Hide only right-side toolbar actions so the sidebar toggle stays accessible */
+    [data-testid="stToolbarActions"],
+    [data-testid="stAppDeployButton"],
+    .stDeployButton {
+        visibility: hidden;
+        display: none;
+    }
+    header[data-testid="stHeader"] {
+        background: transparent !important;
+        visibility: visible !important;
+    }
+    /* Keep the collapsed sidebar expand button visible and clickable at all times */
+    [data-testid="collapsedControl"],
+    [data-testid="stExpandSidebarButton"] {
+        visibility: visible !important;
+        display: flex !important;
+        position: fixed !important;
+        top: 0.65rem !important;
+        left: 0.75rem !important;
+        z-index: 999999 !important;
+        background: #0F172A !important;
+        color: #FFFFFF !important;
+        border: 1px solid #334155 !important;
+        border-radius: 8px !important;
+        box-shadow: 0 2px 8px rgba(15, 23, 42, 0.2) !important;
+    }
+    [data-testid="collapsedControl"] svg,
+    [data-testid="stExpandSidebarButton"] svg {
+        color: #FFFFFF !important;
+        fill: #FFFFFF !important;
+    }
+
     .stApp {background-color: #F8FAFC; color: #0F172A;}
-    .block-container {padding-top: 1.15rem; padding-bottom: 2.5rem; max-width: 1420px;}
+    .block-container {padding-top: 2.2rem; padding-bottom: 2.5rem; max-width: 1420px;}
 
     .hero-card {
         background: linear-gradient(130deg, #090E1A 0%, #16233B 62%, #1E40AF 100%);
@@ -303,47 +334,81 @@ def _load_indexed_database_cached(file_mtime: float) -> pd.DataFrame:
     return pd.DataFrame()
 
 
-def _fetch_live_planit(region_name: str, days_back: int = 45) -> tuple[pd.DataFrame, int]:
+def _fetch_live_planit(
+    region_name: str,
+    days_back: int = 45,
+    approved_only: bool = False,
+) -> tuple[pd.DataFrame, int]:
     lat, lng, radius_km = REGIONAL_CENTRES[region_name]
     cutoff_date = (datetime.now() - timedelta(days=days_back)).strftime("%Y-%m-%d")
     url = "https://www.planit.org.uk/api/applics/json"
 
-    records = None
-    for attempt in range(2):
-        try:
-            resp = requests.get(
-                url,
-                params={"lat": lat, "lng": lng, "krad": radius_km, "pg_sz": 200},
-                headers={"User-Agent": "SiteRadarUK/1.0"},
-                timeout=12,
-            )
-            if resp.status_code == 200:
-                records = resp.json().get("records", [])
-                break
-        except Exception:
-            if attempt == 0:
-                time.sleep(0.5)
+    # When scanning approved only, query PlanIt explicitly for Permitted & Conditions states
+    query_states = ["Permitted", "Conditions"] if approved_only else [None]
+    raw_records = []
+    seen_uids = set()
 
-    if not records:
+    for state in query_states:
+        params = {"lat": lat, "lng": lng, "krad": radius_km, "pg_sz": 200}
+        if state:
+            params["app_state"] = state
+        for attempt in range(2):
+            try:
+                resp = requests.get(
+                    url,
+                    params=params,
+                    headers={"User-Agent": "SiteRadarUK/1.0"},
+                    timeout=12,
+                )
+                if resp.status_code == 200:
+                    for r in resp.json().get("records", []):
+                        uid = r.get("uid") or r.get("name")
+                        if uid and uid not in seen_uids:
+                            seen_uids.add(uid)
+                            raw_records.append(r)
+                    break
+            except Exception:
+                if attempt == 0:
+                    time.sleep(0.5)
+
+    if not raw_records:
         return pd.DataFrame(), 0
 
     leads = []
     removed = 0
-    for rec in records:
+    for rec in raw_records:
         filed = str(rec.get("start_date") or "")
-        if filed and filed < cutoff_date:
-            continue
+        decided = str(rec.get("decided_date") or "")
+
+        if approved_only:
+            # Approved applications were typically filed 8-13+ weeks ago; filter on decided_date instead
+            if decided and decided < cutoff_date:
+                continue
+        else:
+            if filed and filed < cutoff_date and (not decided or decided < cutoff_date):
+                continue
+
+        other = rec.get("other_fields") or {}
         status = str(rec.get("app_state") or "Undecided")
-        if any(b in status.lower() for b in ["withdrawn", "refused", "rejected", "invalid"]):
+        decision = str(other.get("decision") or "")
+        combined_status = f"{status} {decision}".lower()
+
+        if any(b in combined_status for b in ["withdrawn", "refused", "rejected", "invalid"]):
             removed += 1
             continue
+
+        is_app = any(w in combined_status for w in ["permit", "approv", "grant", "condition"])
+        if approved_only and not is_app:
+            removed += 1
+            continue
+
         desc = str(rec.get("description") or "")
         classified = _classify_description(desc)
         if not classified:
             removed += 1
             continue
         trade_str, est_val, phase = classified
-        other = rec.get("other_fields") or {}
+
         agent = next(
             (
                 str(other[k]).strip()
@@ -352,7 +417,6 @@ def _fetch_live_planit(region_name: str, days_back: int = 45) -> tuple[pd.DataFr
             ),
             "Homeowner Direct",
         )
-        is_app = any(w in status.lower() for w in ["permit", "approv", "grant"])
         addr = str(rec.get("address") or "")
         leads.append({
             "Region": region_name,
@@ -361,6 +425,7 @@ def _fetch_live_planit(region_name: str, days_back: int = 45) -> tuple[pd.DataFr
             "Stage": "Approved (Ready to Build)" if is_app else "Submitted (Quote Window)",
             "Supply Timing": phase,
             "Filed Date": filed,
+            "Decided Date": decided,
             "Trade Categories": trade_str,
             "Est. Guide Value (£)": est_val,
             "Site Address": addr,
@@ -376,7 +441,11 @@ def _fetch_live_planit(region_name: str, days_back: int = 45) -> tuple[pd.DataFr
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
-def _get_region_leads_cached(region_name: str, db_mtime: float) -> tuple[pd.DataFrame, int, bool]:
+def _get_region_leads_cached(
+    region_name: str,
+    db_mtime: float,
+    approved_only: bool = False,
+) -> tuple[pd.DataFrame, int, bool]:
     base_df = _load_indexed_database_cached(db_mtime)
     short_prefix = region_name.split("(")[0].strip()
     if not base_df.empty and "Region" in base_df.columns:
@@ -389,7 +458,7 @@ def _get_region_leads_cached(region_name: str, db_mtime: float) -> tuple[pd.Data
 
     reg_df, rem_csv = _rescore_cached_df(reg_df)
 
-    live_df, rem_live = _fetch_live_planit(region_name, days_back=45)
+    live_df, rem_live = _fetch_live_planit(region_name, days_back=45, approved_only=approved_only)
     had_live = not live_df.empty
     if had_live:
         combined = pd.concat([live_df, reg_df], ignore_index=True)
@@ -397,16 +466,21 @@ def _get_region_leads_cached(region_name: str, db_mtime: float) -> tuple[pd.Data
     else:
         combined = reg_df
 
-    if not combined.empty and "Filed Date" in combined.columns:
-        combined = combined.sort_values(by="Filed Date", ascending=False)
+    if approved_only and not combined.empty and "Stage" in combined.columns:
+        combined = combined[combined["Stage"] == "Approved (Ready to Build)"].copy()
+
+    if not combined.empty:
+        sort_col = "Decided Date" if (approved_only and "Decided Date" in combined.columns) else "Filed Date"
+        if sort_col in combined.columns:
+            combined = combined.sort_values(by=sort_col, ascending=False, na_position="last")
 
     result_df = combined.drop(columns=["Region"], errors="ignore").reset_index(drop=True)
     return result_df, (rem_csv + rem_live), had_live
 
 
-def get_region_leads(region_name: str) -> tuple[pd.DataFrame, int]:
+def get_region_leads(region_name: str, approved_only: bool = False) -> tuple[pd.DataFrame, int]:
     db_mtime = os.path.getmtime("uk_leads.csv.gz") if os.path.exists("uk_leads.csv.gz") else 0.0
-    result_df, removed, had_live = _get_region_leads_cached(region_name, db_mtime)
+    result_df, removed, had_live = _get_region_leads_cached(region_name, db_mtime, approved_only)
     if result_df.empty or not had_live:
         _get_region_leads_cached.clear()
     return result_df, removed
@@ -475,7 +549,7 @@ def build_styled_excel(df_export):
 
     col_widths = {
         "Council": 18, "Reference": 18, "Stage": 25, "Supply Timing": 26,
-        "Filed Date": 13, "Trade Categories": 30, "Est. Guide Value (£)": 18,
+        "Filed Date": 13, "Decided Date": 13, "Trade Categories": 30, "Est. Guide Value (£)": 18,
         "Site Address": 36, "Postcode": 12, "Architect / Agent": 26,
         "Description": 55, "Inspect Site": 16, "Portal Link": 16,
     }
@@ -574,6 +648,7 @@ def _reset_all_filters(region_key: str):
         "sr_postcode_prefix",
         "sr_priority_view",
         "sr_batch_limit",
+        "sr_approved_only",
     ]:
         if k in st.session_state:
             del st.session_state[k]
@@ -592,6 +667,12 @@ with st.sidebar:
 
     st.markdown("---")
     st.markdown("### 🎯 Lead Targeting")
+    approved_only = st.toggle(
+        "✅ Scan Approved Only",
+        value=False,
+        key="sr_approved_only",
+        help="Queries PlanIt directly for recently Permitted / Approved decisions instead of newly submitted applications.",
+    )
     postcode_search = st.text_input("Postcode Prefix (e.g. NR31, NR7, CB1)", "", key="sr_postcode_prefix").strip().upper()
     priority_filter = st.selectbox(
         "Priority View",
@@ -626,14 +707,19 @@ with t_top2:
     st.button("↺ Reset Filters", use_container_width=True, on_click=_reset_all_filters, args=(selected_region,))
 st.markdown("</div>", unsafe_allow_html=True)
 
-with st.spinner("Syncing live territory planning intelligence..."):
-    df, noise_removed = get_region_leads(selected_region)
+spinner_msg = (
+    "Scanning live APPROVED planning decisions..."
+    if approved_only
+    else "Syncing live territory planning intelligence..."
+)
+with st.spinner(spinner_msg):
+    df, noise_removed = get_region_leads(selected_region, approved_only=approved_only)
 
 value_col = "Est. Guide Value (£)" if "Est. Guide Value (£)" in df.columns else "Est. Value (£)"
 
 if df.empty:
     st.info(
-        f"No matching physical build projects currently indexed for **{selected_region}**. "
+        f"No matching {'approved ' if approved_only else ''}physical build projects currently indexed for **{selected_region}**. "
         "Try clicking **Refresh Live Territory Feed** in the sidebar or selecting another UK territory above."
     )
 else:
@@ -656,11 +742,19 @@ else:
             key="sr_trades",
         )
     with f3:
-        stage_filter = st.selectbox(
-            "Application Stage",
-            ["All Stages", "Submitted (Quote Window)", "Approved (Ready to Build)"],
-            key="sr_stage_filter",
-        )
+        if approved_only:
+            stage_filter = st.selectbox(
+                "Application Stage",
+                ["Approved (Ready to Build)"],
+                disabled=True,
+                key="sr_stage_filter_approved",
+            )
+        else:
+            stage_filter = st.selectbox(
+                "Application Stage",
+                ["All Stages", "Submitted (Quote Window)", "Approved (Ready to Build)"],
+                key="sr_stage_filter",
+            )
     with f4:
         keyword_search = st.text_input(
             "Search Street / Works",
@@ -705,14 +799,17 @@ else:
         batch_df = filtered.head(25)
 
     date_span_note = ""
-    if "Filed Date" in df.columns and not df.empty:
-        dt_vals = pd.to_datetime(df["Filed Date"], errors="coerce").dropna()
+    date_col_for_span = "Decided Date" if (approved_only and "Decided Date" in df.columns) else "Filed Date"
+    if date_col_for_span in df.columns and not df.empty:
+        dt_vals = pd.to_datetime(df[date_col_for_span], errors="coerce").dropna()
         if not dt_vals.empty:
-            date_span_note = f" &bull; Feed dates: <strong>{dt_vals.min().strftime('%Y-%m-%d')}</strong> to <strong>{dt_vals.max().strftime('%Y-%m-%d')}</strong>"
+            span_label = "Decision dates" if date_col_for_span == "Decided Date" else "Feed dates"
+            date_span_note = f" &bull; {span_label}: <strong>{dt_vals.min().strftime('%Y-%m-%d')}</strong> to <strong>{dt_vals.max().strftime('%Y-%m-%d')}</strong>"
 
+    mode_badge = " &bull; <strong>Mode: Approved Only</strong>" if approved_only else ""
     st.markdown(
         f"""<div class="summary-strip">
-            Showing <strong>{len(filtered):,}</strong> verified build leads in <strong>{selected_region}</strong>{date_span_note}
+            Showing <strong>{len(filtered):,}</strong> verified build leads in <strong>{selected_region}</strong>{mode_badge}{date_span_note}
             &bull; Active export batch: <strong>{len(batch_df):,}</strong> leads
             &bull; Filtered out <strong>{noise_removed}</strong> non-build records.
         </div>""",
