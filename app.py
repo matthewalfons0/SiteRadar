@@ -340,53 +340,54 @@ def _fetch_live_planit(
     approved_only: bool = False,
 ) -> tuple[pd.DataFrame, int]:
     lat, lng, radius_km = REGIONAL_CENTRES[region_name]
-    cutoff_date = (datetime.now() - timedelta(days=days_back)).strftime("%Y-%m-%d")
     url = "https://www.planit.org.uk/api/applics/json"
 
-    # When scanning approved only, query PlanIt explicitly for Permitted & Conditions states
-    query_states = ["Permitted", "Conditions"] if approved_only else [None]
-    raw_records = []
-    seen_uids = set()
+    if approved_only:
+        # Applications approved recently were typically filed 45–180 days ago
+        start_str = (datetime.now() - timedelta(days=180)).strftime("%Y-%m-%d")
+        end_str = (datetime.now() - timedelta(days=45)).strftime("%Y-%m-%d")
+        params = {
+            "lat": lat,
+            "lng": lng,
+            "krad": radius_km,
+            "start_date": start_str,
+            "end_date": end_str,
+            "pg_sz": 300,
+        }
+    else:
+        cutoff_date = (datetime.now() - timedelta(days=days_back)).strftime("%Y-%m-%d")
+        params = {
+            "lat": lat,
+            "lng": lng,
+            "krad": radius_km,
+            "start_date": cutoff_date,
+            "pg_sz": 200,
+        }
 
-    for state in query_states:
-        params = {"lat": lat, "lng": lng, "krad": radius_km, "pg_sz": 200}
-        if state:
-            params["app_state"] = state
-        for attempt in range(2):
-            try:
-                resp = requests.get(
-                    url,
-                    params=params,
-                    headers={"User-Agent": "SiteRadarUK/1.0"},
-                    timeout=12,
-                )
-                if resp.status_code == 200:
-                    for r in resp.json().get("records", []):
-                        uid = r.get("uid") or r.get("name")
-                        if uid and uid not in seen_uids:
-                            seen_uids.add(uid)
-                            raw_records.append(r)
-                    break
-            except Exception:
-                if attempt == 0:
-                    time.sleep(0.5)
+    records = None
+    for attempt in range(2):
+        try:
+            resp = requests.get(
+                url,
+                params=params,
+                headers={"User-Agent": "SiteRadarUK/1.0"},
+                timeout=15,
+            )
+            if resp.status_code == 200:
+                records = resp.json().get("records", [])
+                break
+        except Exception:
+            if attempt == 0:
+                time.sleep(0.5)
 
-    if not raw_records:
+    if not records:
         return pd.DataFrame(), 0
 
     leads = []
     removed = 0
-    for rec in raw_records:
+    for rec in records:
         filed = str(rec.get("start_date") or "")
         decided = str(rec.get("decided_date") or "")
-
-        if approved_only:
-            # Approved applications were typically filed 8-13+ weeks ago; filter on decided_date instead
-            if decided and decided < cutoff_date:
-                continue
-        else:
-            if filed and filed < cutoff_date and (not decided or decided < cutoff_date):
-                continue
 
         other = rec.get("other_fields") or {}
         status = str(rec.get("app_state") or "Undecided")
@@ -671,7 +672,7 @@ with st.sidebar:
         "✅ Scan Approved Only",
         value=False,
         key="sr_approved_only",
-        help="Queries PlanIt directly for recently Permitted / Approved decisions instead of newly submitted applications.",
+        help="Scans applications filed 45–180 days ago and returns only Permitted / Approved decisions.",
     )
     postcode_search = st.text_input("Postcode Prefix (e.g. NR31, NR7, CB1)", "", key="sr_postcode_prefix").strip().upper()
     priority_filter = st.selectbox(
